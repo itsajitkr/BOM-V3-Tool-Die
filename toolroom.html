@@ -1,0 +1,687 @@
+<!-- ================= Tool Room module (included into index.html) ================= -->
+<style>
+  .trbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .trlive { font-size: 12px; font-weight: 600; }
+  .trlive.ok { color: var(--ok); } .trlive.bad { color: var(--bad); }
+  .trline { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; align-items: end; padding: 10px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--bg); }
+  .trline label, .trform label.trl { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .trline .wide { grid-column: span 2; }
+  .trhint { font-size: 12px; color: var(--muted); grid-column: 1 / -1; }
+  .trhint.bad { color: var(--bad); font-weight: 600; }
+  .trgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .tractions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .trres { border: 1px solid var(--ok); background: rgba(43,138,62,.08); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .trbig { max-width: 880px; }
+  td.neg, .neg { color: var(--bad); font-weight: 700; }
+</style>
+<datalist id="trToolList"></datalist>
+<div class="modalbg hidden" id="trModal"><div class="modal trbig" id="trModalBody"></div></div>
+
+<script>
+// ===================================================================
+// Tool Room module. All stock numbers come from the server ledger.
+// ===================================================================
+var TRS = { sub: 'stock', loaded: false, setup: true, actor: null, locs: [], locById: {}, settings: {}, version: -1, asOf: '', stale: false,
+  tools: [], byId: {}, byName: {}, stockLimit: 200, act: 'ISSUE', mode: 'OUT', form: null, pw: null, hist: { rows: [], total: 0, offset: 0, q: '' }, busy: false, pollTimer: null, planning: null, admin: {} };
+var TR_ACTIONS = [['ISSUE', 'Issue'], ['RETURN', 'Return'], ['RECEIPT', 'Receipt'], ['TRANSFER', 'Transfer'], ['INSPECT', 'Inspection'], ['SCRAP', 'Scrap / loss'], ['ADJUSTMENT', 'Adjustment']];
+var TR_PURPOSE_LABEL = { PRODUCTION_USE: 'Production use', REWORK: 'Rework', JOB_WORK: 'Job work', SETTING_CHANGE: 'Setting change', RELOCATION: 'Relocation', INSPECTION_RELEASE: 'Inspection release', OTHER: 'Other' };
+var TR_REASON_LABEL = { WORN_OUT: 'Worn out', BROKEN: 'Broken', SETTING_CHANGE: 'Setting change', TRIAL: 'Trial', UNUSED_RETURN: 'Unused return', OTHER: 'Other' };
+var TR_COND_LABEL = { READY: 'Ready', PENDING: 'Pending Inspection', REWORK: 'Needs Rework' };
+var TR_TYPE_LABEL = { PURCHASE_RECEIPT: 'Purchase receipt', PRODUCTION_RECEIPT: 'Production receipt', ISSUE: 'Issue', RETURN: 'Return', TRANSFER: 'Transfer', INSPECT: 'Inspection', SCRAP: 'Scrap / loss', OPENING: 'Opening balance', ADJUSTMENT: 'Adjustment', CONVERSION: 'Conversion', REVERSAL: 'Reversal' };
+
+// ---------- helpers ----------
+function trKey(product, name) { return String(product == null ? '' : product).trim().replace(/\s+/g, ' ').toLowerCase() + '|' + String(name == null ? '' : name).trim().replace(/\s+/g, ' ').toLowerCase(); }
+function trUid() { return 'R' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+function trIsSup() { return true; }
+function trCanPost() { return true; }
+function trLocName(id) { var l = TRS.locById[id]; return l ? l.name : id; }
+function trOpt(v, t, sel) { return '<option value="' + esc(v) + '"' + (sel ? ' selected' : '') + '>' + esc(t) + '</option>'; }
+function trNowLocal() { var d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); }
+function trQ(n) { return Number(n || 0).toLocaleString('en-IN'); }
+function trSay(id, t) { var e = $(id); if (e) e.textContent = t; }
+function trErr(e) { return (e && e.message) ? String(e.message).replace(/^Error:\s*/, '') : String(e); }
+function trToolByText(t) { return TRS.byName[String(t || '').trim().replace(/\s+/g, ' ').toLowerCase()] || null; }
+function trBalance(tool, loc, cond) {
+  if (!tool) return 0;
+  var q = 0; tool.buckets.forEach(function (b) { if (b[0] === loc && b[1] === cond) q += b[2]; });
+  return q;
+}
+function trBucketOpts(withAll, sel) {
+  var h = trOpt('LOC_ROOM|READY', 'Tool Room / Ready', sel === 'LOC_ROOM|READY') + trOpt('LOC_ROOM|PENDING', 'Tool Room / Pending Inspection', sel === 'LOC_ROOM|PENDING') +
+    trOpt('LOC_ROOM|REWORK', 'Tool Room / Needs Rework', sel === 'LOC_ROOM|REWORK') + trOpt('LOC_FLOOR|READY', 'Floor', sel === 'LOC_FLOOR|READY');
+  if (withAll) TRS.locs.forEach(function (l) {
+    if (l.category === 'INTERNAL_REWORK' || l.category === 'EXTERNAL') TR_CONDS_LIST.forEach(function (c) { h += trOpt(l.id + '|' + c, l.name + ' / ' + TR_COND_LABEL[c], sel === l.id + '|' + c); });
+  });
+  return h;
+}
+var TR_CONDS_LIST = ['READY', 'PENDING', 'REWORK'];
+function trSplitBucket(v) { var a = String(v || '').split('|'); return { loc: a[0], cond: a[1] }; }
+function trCall(name, arg, ok, fail) {
+  var r = google.script.run.withSuccessHandler(ok || function () {}).withFailureHandler(fail || function (e) { showToast(trErr(e)); });
+  if (arg === undefined) r[name](); else r[name](arg);
+}
+
+// ---------- init and stock loading ----------
+function trRender() {
+  var box = $('tab-toolroom');
+  if (!box) return;
+  if (!TRS.loaded) {
+    box.innerHTML = '<div class="loading"><div class="spin"></div>Opening Tool Room...</div>';
+    trInit();
+    return;
+  }
+  trShell();
+}
+function trInit() {
+  trCall('getToolRoomInit', undefined, function (r) {
+    TRS.loaded = true; TRS.setup = !!r.setup;
+    if (r.setup) { TRS.actor = r.actor; TRS.locs = r.locations; TRS.settings = r.settings; TRS.locById = {}; r.locations.forEach(function (l) { TRS.locById[l.id] = l; }); }
+    if (CURRENT_TAB === 'toolroom') { if (!r.setup) { trShell(); return; } trLoadStock(true); }
+  }, function (e) { $('tab-toolroom').innerHTML = '<div class="card"><div class="error">Could not open Tool Room.\n' + esc(trErr(e)) + '</div><button class="primary" data-tr="reload">Try again</button></div>'; });
+}
+function trLoadStock(first) {
+  trCall('getStock', { as_of: TRF.asof, include_late: TRF.late }, function (s) {
+    TRS.lateEntries = s.late_entries || 0; TRS.version = s.version; TRS.asOf = s.asOf; TRS.stale = false; TRS.tools = s.tools; TRS.byId = {}; TRS.byName = {};
+    s.tools.forEach(function (t) { TRS.byId[t.tool_id] = t; if (t.active) TRS.byName[t.display_name.toLowerCase()] = t; });
+    var dl = $('trToolList');
+    if (dl) dl.innerHTML = s.tools.filter(function (t) { return t.active; }).map(function (t) { return '<option value="' + esc(t.display_name) + '">' + esc(t.specs || '') + '</option>'; }).join('');
+    if (first || !$('trBody')) trShell(); else { trUpdateStatus(); if (TRS.sub === 'stock') trStockView(); else if (TRS.sub === 'move') trHintsAll(); }
+    trStartPoll();
+  }, function (e) { TRS.stale = true; if ($('trBody')) trUpdateStatus(); else $('tab-toolroom').innerHTML = '<div class="card"><div class="error">' + esc(trErr(e)) + '</div><button class="primary" data-tr="reload">Try again</button></div>'; });
+}
+function trStartPoll() {
+  if (TRS.pollTimer) return;
+  TRS.pollTimer = setInterval(function () {
+    if (CURRENT_TAB !== 'toolroom' || document.hidden || !TRS.setup) return;
+    google.script.run.withSuccessHandler(function (r) {
+      var was = TRS.stale; TRS.stale = false;
+      if (r.version !== TRS.version) { TRS.pwVer = -1; trLoadStock(false); if (TRS.sub === 'pending') trPendingView(); } else if (was) trUpdateStatus();
+    }).withFailureHandler(function () { TRS.stale = true; trUpdateStatus(); }).getLedgerVersion();
+  }, 30000);
+}
+function trUpdateStatus() {
+  var el = $('trLive'), at = $('trAsOf');
+  if (at) at.textContent = TRF.asof ? 'Stock as of ' + TRF.asof.replace('T', ' ') + ' by effective time (late entries ' + (TRF.late ? 'included' : 'left out') + '; ' + (TRS.lateEntries || 0) + ' late entr' + (TRS.lateEntries === 1 ? 'y' : 'ies') + ' recorded afterwards)' : 'Recorded stock as of ' + String(TRS.asOf || '').substring(11, 16) + ' (ledger v' + TRS.version + ')';
+  if (el) { el.className = 'trlive ' + (TRS.stale ? 'bad' : 'ok'); el.textContent = TRS.stale ? '\u25cf Not updating: check your connection and press Refresh' : '\u25cf Live'; }
+}
+function trShell() {
+  var box = $('tab-toolroom');
+  if (!TRS.setup) {
+    box.innerHTML = '<div class="card"><h2>Tool Room</h2><div class="warnbox">The Tool Room ledger is not set up yet. Open the Apps Script editor, run <b>setupToolRoom</b> once, then reload this page.</div></div>';
+    return;
+  }
+  var subs = [['stock', 'Stock'], ['move', 'Record Movement'], ['history', 'History'], ['pending', 'Pending Work']];
+  subs.push(['admin', 'Catalogue &amp; Settings']);
+  box.innerHTML = '<div class="subtabs">' + subs.map(function (s) { return '<button class="subtab' + (TRS.sub === s[0] ? ' on' : '') + '" data-tr="sub" data-v="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>' +
+    '<div class="trbar"><span id="trAsOf" class="small"></span><span id="trLive" class="trlive ok"></span><button class="tiny" data-tr="reload">Refresh</button><span class="grow"></span>' +
+    '<span class="roletag">' + esc(TRS.actor.email || 'signed-in user') + '</span></div>' +
+    '<div id="trBody"></div>';
+  trUpdateStatus();
+  trShowSub();
+}
+function trShowSub() {
+  if (TRS.sub === 'stock') trStockView();
+  else if (TRS.sub === 'move') trMoveView();
+  else if (TRS.sub === 'history') trHistoryView(true);
+  else if (TRS.sub === 'pending') trPendingView();
+  else if (TRS.sub === 'admin') trAdminView();
+}
+function trOpenSub(s) { TRS.sub = s; trShell(); }
+
+// ---------- Stock ----------
+var TRF = { q: '', src: '', type: '', prod: '', loc: '', cond: '', neg: false, nonzero: false, asof: '', late: true };
+function trStockRows() {
+  return TRS.tools.filter(function (t) {
+    if (!t.active) return false;
+    if (TRF.q && !matchFields(TRF.q, [t.display_name, t.specs, t.item_type, t.machines])) return false;
+    if (TRF.src && vendorKey(t.default_source) !== TRF.src) return false;
+    if (TRF.type && String(t.item_type || '').toUpperCase() !== TRF.type) return false;
+    if (TRF.prod && t.product_code !== TRF.prod) return false;
+    if (TRF.neg && !t.negative) return false;
+    if (TRF.loc || TRF.cond) {
+      var hit = t.buckets.some(function (b) {
+        var l = TRS.locById[b[0]] || {};
+        var okL = !TRF.loc || (TRF.loc === 'EXTERNAL' ? l.category === 'EXTERNAL' : b[0] === TRF.loc);
+        return okL && (!TRF.cond || b[1] === TRF.cond) && b[2] !== 0;
+      });
+      if (!hit) return false;
+    }
+    if (TRF.nonzero && !t.owned && !t.negative) return false;
+    return true;
+  });
+}
+function trStockView() {
+  var body = $('trBody'); if (!body) return;
+  var srcs = {}, types = {}, prods = {};
+  TRS.tools.forEach(function (t) { if (t.product_code) prods[t.product_code] = 1; if (t.default_source && t.default_source !== '-') srcs[vendorKey(t.default_source)] = 1; if (t.item_type) types[String(t.item_type).toUpperCase()] = 1; });
+  var locOpts = trOpt('', 'All locations', !TRF.loc) + TRS.locs.filter(function (l) { return l.category === 'ROOM' || l.category === 'FLOOR' || l.category === 'INTERNAL_REWORK'; }).map(function (l) { return trOpt(l.id, l.name, TRF.loc === l.id); }).join('') + trOpt('EXTERNAL', 'External (any vendor)', TRF.loc === 'EXTERNAL');
+  var h = '<div class="card"><h2>Recorded stock</h2><div class="row">' +
+    '<input type="text" id="trfq" data-trf="q" placeholder="Search product, tool or specs" value="' + esc(TRF.q) + '">' +
+    '<select data-trf="prod">' + trOpt('', 'All products', !TRF.prod) + Object.keys(prods).sort().map(function (s) { return trOpt(s, s, TRF.prod === s); }).join('') + '</select>' +
+    '<select data-trf="src">' + trOpt('', 'All sources', !TRF.src) + Object.keys(srcs).sort().map(function (s) { return trOpt(s, s, TRF.src === s); }).join('') + '</select>' +
+    '<select data-trf="type">' + trOpt('', 'All tool types', !TRF.type) + Object.keys(types).sort().map(function (s) { return trOpt(s, s, TRF.type === s); }).join('') + '</select>' +
+    '<select data-trf="loc">' + locOpts + '</select>' +
+    '<select data-trf="cond">' + trOpt('', 'Any condition', !TRF.cond) + TR_CONDS_LIST.map(function (c) { return trOpt(c, TR_COND_LABEL[c], TRF.cond === c); }).join('') + '</select>' +
+    '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-trf="neg"' + (TRF.neg ? ' checked' : '') + '> Negative only</label>' +
+    '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-trf="nonzero"' + (TRF.nonzero ? ' checked' : '') + '> With stock only</label>' +
+    '<div><label class="small" style="display:block">Stock as of (empty = now)</label><input type="datetime-local" data-trf="asof" value="' + esc(TRF.asof) + '"></div>' +
+    '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-trf="late"' + (TRF.late ? ' checked' : '') + '> Include late entries</label>' +
+    '<button data-tr="stockCsv">Export CSV</button></div></div>';
+  var rows = trStockRows(), shown = rows.slice(0, TRS.stockLimit);
+  var negN = TRS.tools.filter(function (t) { return t.negative; }).length, unver = TRS.tools.filter(function (t) { return t.active && !t.opening; }).length;
+  h += kpiHtml([[TRS.tools.filter(function (t) { return t.active; }).length.toLocaleString('en-IN'), 'Tool types'], [trQ(rows.reduce(function (s, t) { return s + t.ready; }, 0)), 'Ready in Tool Room (shown rows)'], [negN, 'Tools with a negative balance', negN ? 'bad' : 'ok'], [unver.toLocaleString('en-IN'), 'Opening stock not verified', unver ? 'bad' : 'ok']]);
+  h += '<div class="card">' + (shown.length ? tableHtml([{ t: 'Product / tool' }, { t: 'Specs' }, { t: 'Tool Room Ready', num: 1 }, { t: 'Pending Inspection', num: 1 }, { t: 'Needs Rework', num: 1 }, { t: 'Floor', num: 1 }, { t: 'Internal Rework', num: 1 }, { t: 'External Job Work', num: 1 }, { t: 'Total Owned', num: 1 }, { t: 'Status' }, { t: '' }],
+    shown.map(function (t) {
+      var n = function (v) { return v < 0 ? '<span class="neg">' + trQ(v) + '</span>' : trQ(v); };
+      return ['<a href="#" data-tr="drawer" data-id="' + esc(t.tool_id) + '">' + esc(t.display_name) + '</a>', '<span class="clip" title="' + esc(t.specs) + '">' + esc(t.specs) + '</span>', n(t.ready), n(t.pending), n(t.rework), n(t.floor), n(t.internal), n(t.external), '<b>' + n(t.owned) + '</b>',
+        (t.negative ? '<span class="chip bad">Negative</span> ' : '') + (t.opening === 'COUNTED' ? '<span class="chip ok">Opening counted</span>' : (t.opening ? '<span class="chip warn">Opening estimated</span>' : '<span class="chip">Opening stock not verified</span>')),
+        trCanPost() ? '<button class="tiny" data-tr="moveFor" data-id="' + esc(t.tool_id) + '">Record movement</button>' : ''];
+    })) + (rows.length > shown.length ? '<div style="margin-top:8px"><button data-tr="stockMore">Show 200 more</button> <span class="small">Showing ' + shown.length + ' of ' + rows.length.toLocaleString('en-IN') + '</span></div>' : '') : '<div class="empty">No tools for this filter. If the catalogue is empty, run Preview BOM sync under Catalogue &amp; Settings.</div>') + '</div>';
+  var keepFocus = document.activeElement && document.activeElement.id === 'trfq';
+  body.innerHTML = h;
+  if (keepFocus) { var q = $('trfq'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+function trDrawer(id) {
+  var t = TRS.byId[id]; if (!t) return;
+  var rows = t.buckets.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : 1; });
+  var h = '<div class="mhead"><h2>' + esc(t.display_name) + '</h2><button class="xbtn" data-tr="modalClose">\u2715</button></div>' +
+    '<div class="small">' + esc(t.specs || '') + (t.default_source ? ' \u00b7 Source: ' + esc(t.default_source) : '') + (t.machines ? ' \u00b7 BOM machines: ' + esc(t.machines) : '') + '</div>' +
+    '<div class="note">Machines in the BOM are only a suggestion. Floor stock is one common quantity.</div>' +
+    (rows.length ? tableHtml([{ t: 'Location' }, { t: 'Condition' }, { t: 'Quantity', num: 1 }], rows.map(function (b) { return [esc(trLocName(b[0])), esc(TR_COND_LABEL[b[1]]), b[2] < 0 ? '<span class="neg">' + trQ(b[2]) + '</span>' : trQ(b[2])]; })) : '<div class="empty">No recorded stock</div>') +
+    '<div class="small" style="margin:8px 0">Total owned: <b>' + trQ(t.owned) + '</b> \u00b7 ' + (t.opening ? 'Opening ' + t.opening.toLowerCase() : 'Opening stock not verified') + '</div>' +
+    '<h3>Recent movements</h3><div id="trDrawHist"><div class="loading">Loading...</div></div>' +
+    '<div class="btns">' + (trCanPost() ? '<button class="primary" data-tr="moveFor" data-id="' + esc(id) + '">Record movement</button>' : '') + '<button data-tr="modalClose">Close</button></div>';
+  trModalOpen(h);
+  trCall('getHistory', { tool_id: id, limit: 15 }, function (r) {
+    var el = $('trDrawHist'); if (!el) return;
+    el.innerHTML = r.rows.length ? tableHtml([{ t: 'Date' }, { t: 'Action' }, { t: 'Qty', num: 1 }, { t: 'From' }, { t: 'To' }, { t: 'Machine' }], r.rows.map(function (x) { return [esc(x.effective_at), esc(TR_TYPE_LABEL[x.type] || x.type), trQ(x.qty), esc(x.from), esc(x.to), esc((x.from_machine || '') + (x.to_machine ? ' \u2192 ' + x.to_machine : ''))]; })) : '<div class="empty">No movements yet</div>';
+  });
+}
+function trModalOpen(html) { $('trModalBody').innerHTML = html; $('trModal').classList.remove('hidden'); }
+function trModalClose() { $('trModal').classList.add('hidden'); }
+function trStockCsv() {
+  downloadCsv('tool_room_stock.csv', ['Product/tool', 'Specs', 'Tool Room Ready', 'Pending Inspection', 'Needs Rework', 'Floor', 'Internal Rework', 'External', 'Total Owned', 'Opening'],
+    trStockRows().map(function (t) { return [t.display_name, t.specs, t.ready, t.pending, t.rework, t.floor, t.internal, t.external, t.owned, t.opening || 'not verified']; }));
+}
+
+// ---------- Record Movement ----------
+function trMoveView(prefill) {
+  var body = $('trBody'); if (!body) return;
+  body.innerHTML = '<div class="loading"><div class="spin"></div>Loading open lots and dispatches...</div>';
+  trCall('getPendingWork', undefined, function (pw) { TRS.pw = pw; trCall('getLossEvents', undefined, function (ev) { TRS.loss = ev; trFormBuild(prefill); }, function () { TRS.loss = []; trFormBuild(prefill); }); }, function (e) { body.innerHTML = '<div class="error">' + esc(trErr(e)) + '</div>'; });
+}
+function trFormBuild(prefill) {
+  TRS.form = { requestId: trUid(), lastHash: '' };
+  var body = $('trBody'); if (!body) return;
+  var acts = TR_ACTIONS;
+  var h = '<div class="card"><h2>Record Movement</h2><div class="tractions">' + acts.map(function (a) { return '<button class="subtab' + (TRS.act === a[0] ? ' on' : '') + '" data-tr="act" data-v="' + a[0] + '">' + a[1] + '</button>'; }).join('') + '</div>' +
+    '<div id="trForm" class="trform"></div><div id="trFormErr" class="note" style="color:var(--bad)"></div><div class="btns" style="display:flex;gap:8px;margin-top:10px"><button class="primary" id="trSave" data-tr="save">Save</button><button data-tr="resetForm">Clear form</button></div></div><div id="trResult"></div>';
+  body.innerHTML = h;
+  trFormFields(prefill);
+}
+function trToolInput(f, ph) { return '<input type="text" data-f="' + (f || 'tool') + '" list="trToolList" placeholder="' + esc(ph || 'Product code / tool name') + '" autocomplete="off">'; }
+function trLineHtml(prefill) {
+  var a = TRS.act, m = TRS.mode, f = function (label, inner, cls) { return '<div' + (cls ? ' class="' + cls + '"' : '') + '><label>' + label + '</label>' + inner + '</div>'; };
+  var qty = function (l, n) { return f(l || 'Quantity', '<input type="number" min="1" step="1" data-f="' + (n || 'qty') + '">'); };
+  var mc = function (l, n) { return f(l, '<input type="text" data-f="' + n + '" list="trMcList" placeholder="optional" maxlength="30">'); };
+  var disp = function (n) { return f('Dispatch (outstanding at vendor / rework)', '<select data-f="' + (n || 'dispatch') + '">' + trOpt('', 'Select dispatch') + (TRS.pw.dispatches || []).map(function (d) { return trOpt(d.dispatch_id, d.dispatch_id + ' \u00b7 ' + d.tool + ' \u00b7 ' + d.location_name + ' \u00b7 outstanding ' + d.outstanding, prefill && prefill.dispatch === d.dispatch_id); }).join('') + '</select>', 'wide'); };
+  var h = '';
+  if (a === 'ISSUE') h = f('Tool', trToolInput(), 'wide') + qty() + mc('Machine (optional)', 'to_machine') + f('Recipient (optional)', '<input type="text" data-f="recipient" maxlength="60">');
+  else if (a === 'RETURN') h = f('Tool', trToolInput(), 'wide') + qty('Qty Pending Inspection', 'qtyP') + qty('Qty Needs Rework', 'qtyR') + f('Return reason', '<select data-f="reason">' + trOpt('', 'Select') + Object.keys(TR_REASON_LABEL).map(function (k) { return trOpt(k, TR_REASON_LABEL[k]); }).join('') + '</select>') + mc('Machine (optional)', 'from_machine') + f('Reported life (optional)', '<input type="number" min="1" step="any" data-f="rlife">') + f('Life unit', '<input type="text" data-f="runit" maxlength="30" placeholder="pieces / strokes">') + f('Evidence / reference', '<input type="text" data-f="revid" maxlength="120" placeholder="counter slip no.">');
+  else if (a === 'RECEIPT') h = f('Tool', trToolInput(), 'wide') + qty();
+  else if (a === 'TRANSFER' && m === 'OUT') h = f('Tool', trToolInput(), 'wide') + qty() + f('Take from', '<select data-f="from">' + trBucketOpts(false) + '</select>') + f('Condition at destination', '<select data-f="destCond">' + trOpt('REWORK', 'Needs Rework') + trOpt('READY', 'Ready (only from Ready)') + '</select>');
+  else if (a === 'TRANSFER' && m === 'BACK') h = disp() + qty('Quantity received back');
+  else if (a === 'TRANSFER' && m === 'FLOOR') h = f('Tool', trToolInput(), 'wide') + qty() + mc('From machine', 'from_machine') + mc('To machine', 'to_machine');
+  else if (a === 'TRANSFER' && m === 'OTHER') h = f('Tool', trToolInput(), 'wide') + qty() + f('From', '<select data-f="from">' + trBucketOpts(true) + '</select>') + f('To', '<select data-f="to">' + trBucketOpts(true, 'LOC_ROOM|REWORK') + '</select>') + mc('From machine', 'from_machine') + mc('To machine', 'to_machine');
+  else if (a === 'TRANSFER' && m === 'CONVERT') h = f('Old tool', trToolInput('tool'), 'wide') + qty('Quantity') + f('Old tool is at', '<select data-f="from">' + trBucketOpts(false) + trOpt('AWAY', 'At vendor / rework (choose dispatch)') + '</select>') + disp('dispatch') + f('New tool (becomes Pending Inspection)', trToolInput('newTool'), 'wide');
+  else if (a === 'INSPECT') h = f('Receipt / lot to inspect', '<select data-f="lot">' + trOpt('', 'Select lot') + (TRS.pw.lots || []).map(function (l) { return trOpt(l.lot_id, l.lot_id + ' \u00b7 ' + l.tool + ' \u00b7 ' + l.location_name + ' \u00b7 to inspect ' + l.unprocessed, prefill && prefill.lot === l.lot_id); }).join('') + '</select>', 'wide') + qty('Accepted \u2192 Ready', 'qA') + qty('Needs rework', 'qR') + qty('Scrap', 'qS') + f('Scrap reason (if any)', '<input type="text" data-f="scrapWhy" maxlength="200">');
+  else if (a === 'SCRAP') h = f('Tool', trToolInput(), 'wide') + qty() + f('Where is it now', '<select data-f="from">' + trBucketOpts(false) + trOpt('AWAY', 'At vendor / rework (choose dispatch)') + '</select>') + disp('dispatch') + f('Type', '<select data-f="cls">' + trOpt('SCRAP', 'Scrap') + trOpt('LOSS', 'Loss') + '</select>') + f('Reason', '<input type="text" data-f="reason" maxlength="200">') + f('Responsible person', '<input type="text" data-f="who" maxlength="60">') + f('Link to Tool loss event (optional)', '<select data-f="lossEv">' + trOpt('', 'None') + (TRS.loss || []).map(function (x) { return trOpt(x.id, x.label + (x.used_by ? ' (already deducted in ' + x.used_by + ')' : '')); }).join('') + '</select>', 'wide');
+  else if (a === 'ADJUSTMENT') h = f('Tool', trToolInput(), 'wide') + f('Bucket', '<select data-f="from">' + trBucketOpts(true) + '</select>') + qty('Counted quantity', 'counted');
+  return '<div class="trline">' + h + '<div class="trhint" data-f="hint"></div><div><button class="tiny" data-tr="delLine" title="Remove line">\u2715 Remove</button></div></div>';
+}
+function trFormFields(prefill) {
+  prefill = prefill || {};
+  var a = TRS.act, m = TRS.mode, insp = (TRS.settings.inspectors || []);
+  var h = '<datalist id="trMcList">' + trMachineOptions() + '</datalist>';
+  var hd = function (l, inner, cls) { return '<div' + (cls ? ' class="' + cls + '"' : '') + '><label class="trl">' + l + '</label>' + inner + '</div>'; };
+  var purpose = function (list, def) { return hd('Purpose', '<select data-h="purpose">' + list.map(function (k) { return trOpt(k, TR_PURPOSE_LABEL[k], k === def); }).join('') + '</select>'); };
+  h += '<div class="trgrid">';
+  if (a === 'TRANSFER') h += hd('Transfer type', '<select data-tr="mode">' + trOpt('OUT', 'Send out (rework / job work)', m === 'OUT') + trOpt('BACK', 'Receive back from rework / job work', m === 'BACK') + trOpt('FLOOR', 'Floor to floor (setting change / relocation)', m === 'FLOOR') + trOpt('OTHER', 'Other transfer', m === 'OTHER') + trOpt('CONVERT', 'Convert to another tool', m === 'CONVERT') + '</select>');
+  if (a === 'RECEIPT') h += hd('Receipt type', '<select data-tr="rkind">' + trOpt('PURCHASE', 'Purchase', (TRS.rkind || 'PURCHASE') === 'PURCHASE') + trOpt('PRODUCTION', 'In-house production', TRS.rkind === 'PRODUCTION') + '</select>');
+  if (a === 'ISSUE') h += purpose(['PRODUCTION_USE', 'SETTING_CHANGE', 'RELOCATION', 'OTHER'], 'PRODUCTION_USE');
+  if (a === 'TRANSFER' && m === 'OUT') h += purpose(['REWORK', 'JOB_WORK', 'OTHER'], 'REWORK') + hd('Job reference', '<input type="text" data-h="reference" maxlength="80">') +
+    hd('Send to', '<select data-h="dest" data-tr="dest">' + trOpt('LOC_INT_REWORK', 'Internal Rework') + TRS.locs.filter(function (l) { return l.category === 'EXTERNAL'; }).map(function (l) { return trOpt(l.id, l.name); }).join('') + trOpt('__NEW', '+ New vendor...') + '</select>') +
+    '<div id="trNewVendor" class="hidden">' + hd('New vendor name', '<input type="text" data-h="newVendor" maxlength="60">') + '</div>';
+  if (a === 'TRANSFER' && m === 'BACK') h += purpose(['REWORK', 'JOB_WORK', 'OTHER'], 'REWORK');
+  if (a === 'TRANSFER' && m === 'FLOOR') h += purpose(['SETTING_CHANGE', 'RELOCATION', 'OTHER'], 'SETTING_CHANGE');
+  if (a === 'TRANSFER' && m === 'OTHER') h += purpose(['RELOCATION', 'REWORK', 'JOB_WORK', 'SETTING_CHANGE', 'OTHER'], 'RELOCATION') + hd('Job reference (if sending out)', '<input type="text" data-h="reference" maxlength="80">');
+  if (a === 'TRANSFER' && m === 'CONVERT') h += hd('Job / dispatch reference', '<input type="text" data-h="reference" maxlength="80">');
+  if (a === 'RECEIPT' && (TRS.rkind || 'PURCHASE') === 'PURCHASE') h += hd('Supplier', '<input type="text" data-h="supplier" maxlength="80">') + hd('Receipt / challan reference', '<input type="text" data-h="reference" maxlength="80">');
+  if (a === 'RECEIPT' && TRS.rkind === 'PRODUCTION') h += hd('Production / work-order reference', '<input type="text" data-h="reference" maxlength="80">') + hd('Material reference (optional)', '<input type="text" data-h="material_ref" maxlength="80">');
+  if (a === 'INSPECT') h += hd('Inspector', '<input type="text" data-h="inspector" list="trInspList" maxlength="80"><datalist id="trInspList">' + insp.map(function (s) { return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>') + hd('Inspection reference', '<input type="text" data-h="inspection_ref" maxlength="80">');
+  if (a === 'SCRAP') h += hd('Loss event reference (optional)', '<input type="text" data-h="reference" maxlength="80">');
+  if (a === 'ADJUSTMENT') h += hd('Reason for adjustment', '<input type="text" data-h="notes" maxlength="300">', '');
+  if (a !== 'ADJUSTMENT') h += hd('Notes', '<input type="text" data-h="notes" maxlength="300">');
+  h += hd('When did it happen', '<input type="datetime-local" data-h="effective_at" value="' + trNowLocal() + '">') + '<div id="trLateBox" class="hidden">' + hd('Reason for late entry', '<input type="text" data-h="late_reason" maxlength="200">') + '</div>';
+  h += '</div><div id="trLines"></div><button class="tiny" data-tr="addLine">+ Add another tool</button>';
+  $('trForm').innerHTML = h;
+  trAddLine(prefill);
+  var inspSel = $('trForm').querySelector('[data-h="inspector"]'); if (inspSel && !inspSel.value && insp.length === 1) inspSel.value = insp[0];
+}
+function trMachineOptions() {
+  var m = {};
+  TRS.tools.forEach(function (t) { String(t.machines || '').split(',').forEach(function (x) { x = x.trim(); if (x) m[x] = 1; }); });
+  return Object.keys(m).sort().map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
+}
+function trAddLine(prefill) {
+  var d = document.createElement('div'); d.innerHTML = trLineHtml(prefill);
+  var line = d.firstChild; $('trLines').appendChild(line);
+  if (prefill && prefill.tool_id && TRS.byId[prefill.tool_id]) { var ti = line.querySelector('[data-f="tool"]'); if (ti) ti.value = TRS.byId[prefill.tool_id].display_name; }
+  if (prefill && prefill.qty) { var qi = line.querySelector('[data-f="qty"]'); if (qi) qi.value = prefill.qty; }
+  trHint(line);
+}
+function trFv(line, f) { var e = line.querySelector('[data-f="' + f + '"]'); return e ? String(e.value || '').trim() : ''; }
+function trHv(f) { var e = $('trForm').querySelector('[data-h="' + f + '"]'); return e ? String(e.value || '').trim() : ''; }
+function trHint(line) {
+  var el = line.querySelector('[data-f="hint"]'); if (!el) return;
+  var a = TRS.act, tool = trToolByText(trFv(line, 'tool')), q = Number(trFv(line, 'qty') || 0), msg = '', bad = false;
+  if (tool) {
+    msg = (tool.specs ? tool.specs + ' \u00b7 ' : '') + (tool.opening ? '' : 'Opening stock not verified \u00b7 ');
+    var src = null;
+    if (a === 'ISSUE') src = ['LOC_ROOM', 'READY'];
+    else if (a === 'RETURN') src = ['LOC_FLOOR', 'READY'];
+    else if ((a === 'TRANSFER' || a === 'SCRAP' || a === 'ADJUSTMENT') && trFv(line, 'from') && trFv(line, 'from') !== 'AWAY') { var b = trSplitBucket(trFv(line, 'from')); src = [b.loc, b.cond]; }
+    else if (a === 'TRANSFER' && TRS.mode === 'FLOOR') src = ['LOC_FLOOR', 'READY'];
+    if (src) {
+      var cur = trBalance(tool, src[0], src[1]); msg += 'Source ' + trLocName(src[0]) + ' / ' + TR_COND_LABEL[src[1]] + ': ' + trQ(cur);
+      if (a === 'RETURN') q = Number(trFv(line, 'qtyP') || 0) + Number(trFv(line, 'qtyR') || 0);
+      if (q > 0 && a !== 'ADJUSTMENT' && cur - q < 0) { msg += ' \u2192 will become ' + trQ(cur - q) + ' (allowed, shown as an exception)'; bad = true; }
+      if (a === 'ADJUSTMENT') { var c = trFv(line, 'counted'); if (c !== '') msg += ' \u00b7 difference ' + (Number(c) - cur >= 0 ? '+' : '') + trQ(Number(c) - cur); }
+    }
+  } else if (trFv(line, 'tool')) { msg = 'Pick the tool from the list.'; bad = true; }
+  el.textContent = msg; el.className = 'trhint' + (bad ? ' bad' : '');
+}
+function trHintsAll() { var ls = document.querySelectorAll('#trLines .trline'); for (var i = 0; i < ls.length; i++) trHint(ls[i]); }
+function trCheckLate() {
+  var v = trHv('effective_at'), box = $('trLateBox'); if (!box) return;
+  var d = v ? new Date(v) : null; box.classList.toggle('hidden', !(d && Date.now() - d.getTime() > 24 * 3600000));
+}
+
+function trPickTool(line, f) {
+  var t = trToolByText(trFv(line, f || 'tool'));
+  if (!t) throw new Error('Pick the tool from the list for every line.');
+  return t;
+}
+function trVendorHolding(toolId, dispatch) {      // where the dispatch currently sits and in which condition
+  var d = (TRS.pw.dispatches || []).filter(function (x) { return x.dispatch_id === dispatch; })[0];
+  if (!d) throw new Error('Select the dispatch.');
+  var t = TRS.byId[d.tool_id], cond = 'REWORK';
+  if (t) { var best = t.buckets.filter(function (b) { return b[0] === d.location && b[2] > 0; })[0]; if (best) cond = best[1]; }
+  return { tool_id: d.tool_id, loc: d.location, cond: cond, outstanding: d.outstanding };
+}
+function trCollect() {
+  var a = TRS.act, m = TRS.mode, p = { type: a, purpose: trHv('purpose'), reference: trHv('reference'), notes: trHv('notes'), effective_at: trHv('effective_at'), late_reason: trHv('late_reason'), lines: [] };
+  var lines = document.querySelectorAll('#trLines .trline');
+  if (!lines.length) throw new Error('Add at least one tool line.');
+  var i, line, qty, t, bk, hold;
+  if (a === 'RECEIPT') { p.type = (TRS.rkind === 'PRODUCTION') ? 'PRODUCTION_RECEIPT' : 'PURCHASE_RECEIPT'; p.supplier = trHv('supplier'); p.material_ref = trHv('material_ref'); }
+  if (a === 'INSPECT') { p.inspector = trHv('inspector'); p.inspection_ref = trHv('inspection_ref'); p.authorised_by = trHv('authorised_by'); }
+  if (a === 'SCRAP') p.authorised_by = trHv('authorised_by');
+  if (a === 'TRANSFER' && m === 'CONVERT') p.type = 'CONVERSION';
+  for (i = 0; i < lines.length; i++) {
+    line = lines[i]; qty = Number(trFv(line, 'qty') || 0);
+    if (a === 'ISSUE') { t = trPickTool(line); p.lines.push({ tool_id: t.tool_id, qty: qty, to_machine: trFv(line, 'to_machine'), recipient: trFv(line, 'recipient') }); }
+    else if (a === 'RETURN') {
+      t = trPickTool(line); var qp = Number(trFv(line, 'qtyP') || 0), qr = Number(trFv(line, 'qtyR') || 0);
+      if (qp + qr <= 0) throw new Error('Enter the returned quantity.');
+      var why = trFv(line, 'reason'), mcx = trFv(line, 'from_machine'), rl = trFv(line, 'rlife'), ru = trFv(line, 'runit'), re = trFv(line, 'revid');
+      if (qp > 0) p.lines.push({ tool_id: t.tool_id, qty: qp, condition: 'PENDING', removal_reason: why, from_machine: mcx, reported_life: rl, life_unit: ru, life_evidence: re });
+      if (qr > 0) p.lines.push({ tool_id: t.tool_id, qty: qr, condition: 'REWORK', removal_reason: why, from_machine: mcx, reported_life: rl, life_unit: ru, life_evidence: re });
+    }
+    else if (a === 'RECEIPT') { t = trPickTool(line); p.lines.push({ tool_id: t.tool_id, qty: qty }); }
+    else if (a === 'TRANSFER' && m === 'OUT') {
+      t = trPickTool(line); bk = trSplitBucket(trFv(line, 'from')); var dest = trHv('dest');
+      if (dest === '__NEW') { if (!p.newVendor) { p.newVendor = trHv('newVendor'); } dest = '@NEW'; }
+      p.lines.push({ tool_id: t.tool_id, qty: qty, from_location: bk.loc, from_condition: bk.cond, to_location: dest, to_condition: trFv(line, 'destCond') });
+    }
+    else if (a === 'TRANSFER' && m === 'BACK') {
+      hold = trVendorHolding('', trFv(line, 'dispatch'));
+      if (!(qty > 0)) throw new Error('Enter the quantity received back.');
+      p.lines.push({ tool_id: hold.tool_id, qty: qty, from_location: hold.loc, from_condition: hold.cond, to_location: 'LOC_ROOM', to_condition: 'PENDING', dispatch_line_id: trFv(line, 'dispatch') });
+    }
+    else if (a === 'TRANSFER' && m === 'FLOOR') { t = trPickTool(line); p.lines.push({ tool_id: t.tool_id, qty: qty, from_location: 'LOC_FLOOR', from_condition: 'READY', to_location: 'LOC_FLOOR', to_condition: 'READY', from_machine: trFv(line, 'from_machine'), to_machine: trFv(line, 'to_machine') }); }
+    else if (a === 'TRANSFER' && m === 'OTHER') {
+      t = trPickTool(line); bk = trSplitBucket(trFv(line, 'from')); var bt = trSplitBucket(trFv(line, 'to'));
+      p.lines.push({ tool_id: t.tool_id, qty: qty, from_location: bk.loc, from_condition: bk.cond, to_location: bt.loc, to_condition: bt.cond, from_machine: trFv(line, 'from_machine'), to_machine: trFv(line, 'to_machine') });
+    }
+    else if (a === 'TRANSFER' && m === 'CONVERT') {
+      var nt = trPickTool(line, 'newTool');
+      if (trFv(line, 'from') === 'AWAY') { hold = trVendorHolding('', trFv(line, 'dispatch')); p.lines.push({ role: 'IN', tool_id: hold.tool_id, qty: qty, from_location: hold.loc, from_condition: hold.cond, dispatch_line_id: trFv(line, 'dispatch') }); }
+      else { t = trPickTool(line); bk = trSplitBucket(trFv(line, 'from')); p.lines.push({ role: 'IN', tool_id: t.tool_id, qty: qty, from_location: bk.loc, from_condition: bk.cond }); }
+      p.lines.push({ role: 'OUT', tool_id: nt.tool_id, qty: qty, to_location: 'LOC_ROOM' });
+    }
+    else if (a === 'INSPECT') {
+      var lot = trFv(line, 'lot'); if (!lot) throw new Error('Select the lot to inspect.');
+      var qa = Number(trFv(line, 'qA') || 0), qrw = Number(trFv(line, 'qR') || 0), qs = Number(trFv(line, 'qS') || 0);
+      if (qa + qrw + qs <= 0) throw new Error('Enter at least one outcome quantity.');
+      if (qa > 0) p.lines.push({ inspection_source_line_id: lot, outcome: 'ACCEPT', qty: qa });
+      if (qrw > 0) p.lines.push({ inspection_source_line_id: lot, outcome: 'REWORK', qty: qrw });
+      if (qs > 0) p.lines.push({ inspection_source_line_id: lot, outcome: 'SCRAP', qty: qs, reason: trFv(line, 'scrapWhy') });
+    }
+    else if (a === 'SCRAP') {
+      var from = trFv(line, 'from'), l2;
+      if (from === 'AWAY') { hold = trVendorHolding('', trFv(line, 'dispatch')); l2 = { tool_id: hold.tool_id, qty: qty, from_location: hold.loc, from_condition: hold.cond, dispatch_line_id: trFv(line, 'dispatch') }; }
+      else { t = trPickTool(line); bk = trSplitBucket(from); l2 = { tool_id: t.tool_id, qty: qty, from_location: bk.loc, from_condition: bk.cond }; }
+      l2.loss_event = trFv(line, 'lossEv'); l2.classification = trFv(line, 'cls'); l2.reason = trFv(line, 'reason'); l2.recipient = trFv(line, 'who'); p.lines.push(l2);
+    }
+    else if (a === 'ADJUSTMENT') {
+      t = trPickTool(line); bk = trSplitBucket(trFv(line, 'from'));
+      if (trFv(line, 'counted') === '') throw new Error('Enter the counted quantity.');
+      p.lines.push({ tool_id: t.tool_id, location: bk.loc, condition: bk.cond, counted: Number(trFv(line, 'counted')), expected_balance: trBalance(t, bk.loc, bk.cond) });
+    }
+  }
+  return p;
+}
+function trSave() {
+  if (TRS.busy) return;
+  var err = $('trFormErr'); err.textContent = '';
+  var p;
+  try { p = trCollect(); } catch (e) { err.textContent = trErr(e); return; }
+  var run = function () {
+    var hash = JSON.stringify(p);
+    if (hash !== TRS.form.lastHash) { TRS.form.requestId = trUid(); TRS.form.lastHash = hash; }      // a retry of the same content reuses the same request ID
+    p.request_id = TRS.form.requestId;
+    TRS.busy = true; $('trSave').disabled = true; $('trSave').textContent = 'Saving...';
+    google.script.run.withSuccessHandler(function (r) {
+      TRS.busy = false; trAfterPost(r, p);
+    }).withFailureHandler(function (e) {
+      TRS.busy = false; var b = $('trSave'); if (b) { b.disabled = false; b.textContent = 'Save'; }
+      $('trFormErr').textContent = 'NOT SAVED: ' + trErr(e) + (/network|timeout|failed/i.test(trErr(e)) ? ' (If you press Save again it will not post twice.)' : '');
+    }).postTransaction(p);
+  };
+  if (p.newVendor !== undefined) {                       // create the vendor first, then post
+    google.script.run.withSuccessHandler(function (v) {
+      p.lines.forEach(function (l) { if (l.to_location === '@NEW') l.to_location = v.id; });
+      delete p.newVendor; run();
+    }).withFailureHandler(function (e) { err.textContent = trErr(e); }).addVendor({ name: p.newVendor });
+  } else run();
+}
+function trAfterPost(r, p) {
+  var tools = {}; p.lines.forEach(function (l) { if (l.tool_id) tools[l.tool_id] = 1; });
+  var ids = Object.keys(tools);
+  trCall('getStock', undefined, function (s) {
+    TRS.version = s.version; TRS.asOf = s.asOf; TRS.tools = s.tools; TRS.byId = {}; TRS.byName = {};
+    s.tools.forEach(function (t) { TRS.byId[t.tool_id] = t; if (t.active) TRS.byName[t.display_name.toLowerCase()] = t; });
+    trUpdateStatus();
+    var h = '<div class="trres"><b>Saved as ' + esc(r.txn_id) + '</b>' + (r.replay ? ' (this entry had already been saved)' : '') +
+      (r.warnings && r.warnings.length ? '<div class="warnbox" style="margin-top:8px"><b>Warning, stock is now negative:</b><br>' + r.warnings.map(function (w) { return esc(w.tool + ' at ' + w.location + ' / ' + TR_COND_LABEL[w.condition] + ' = ' + w.balance_after); }).join('<br>') + '<br>It is listed under Pending Work for reconciliation.</div>' : '') +
+      '<div style="margin-top:8px">Updated balances (recorded stock as of ' + esc(String(s.asOf).substring(11, 16)) + '):</div>' +
+      tableHtml([{ t: 'Tool' }, { t: 'Tool Room Ready', num: 1 }, { t: 'Pending Inspection', num: 1 }, { t: 'Needs Rework', num: 1 }, { t: 'Floor', num: 1 }, { t: 'Rework / Job work', num: 1 }, { t: 'Total owned', num: 1 }],
+        ids.map(function (id) { var t = TRS.byId[id]; return t ? [esc(t.display_name), trQ(t.ready), trQ(t.pending), trQ(t.rework), trQ(t.floor), trQ(t.internal + t.external), '<b>' + trQ(t.owned) + '</b>'] : [esc(id), '', '', '', '', '', '']; })) +
+      (p.type === 'PURCHASE_RECEIPT' ? '<div class="note">Reminder: reduce <b>Purchased qty</b> in Die Requirement by the quantity received, so it is not counted twice once it is accepted.</div>' : '') + '</div>';
+    trCall('getPendingWork', undefined, function (pw) { TRS.pw = pw; });
+    trFormBuild(); $('trResult').innerHTML = h; showToast('Saved ' + r.txn_id);
+  }, function () { showToast('Saved ' + r.txn_id + '. Press Refresh to update the numbers.'); trFormBuild(); });
+}
+
+// ---------- History ----------
+var TRH = { q: '', type: '', machine: '', from: '', to: '' };
+function trHistoryView(reset) {
+  var body = $('trBody'); if (!body) return;
+  var h = '<div class="card"><h2>History</h2><div class="row"><input type="text" id="trhq" placeholder="Search tool, machine, person, reference..." value="' + esc(TRH.q) + '">' +
+    '<select id="trht">' + trOpt('', 'All actions', !TRH.type) + Object.keys(TR_TYPE_LABEL).map(function (k) { return trOpt(k, TR_TYPE_LABEL[k], TRH.type === k); }).join('') + '</select>' +
+    '<input type="text" id="trhm" placeholder="Machine, e.g. NUT-06" value="' + esc(TRH.machine) + '"><input type="date" id="trhf" value="' + esc(TRH.from) + '" title="From"><input type="date" id="trhto" value="' + esc(TRH.to) + '" title="To">' +
+    '<button class="primary" data-tr="histGo">Search</button><button data-tr="histCsv">Export CSV</button><button data-tr="usage">Usage report for these dates</button></div><div class="note">Reversed entries and their reversals stay visible. Dates are Asia/Kolkata time.</div></div><div class="card hidden" id="trUsage"></div><div class="card" id="trHistOut"><div class="loading">Loading...</div></div>';
+  body.innerHTML = h;
+  if (TRS.histVer !== undefined && TRS.histVer === TRS.version && TRS.hist.rows.length) trHistDraw(); else trHistLoad(0);
+}
+function trHistLoad(offset) {
+  TRH.q = $('trhq').value; TRH.type = $('trht').value; TRH.machine = $('trhm').value; TRH.from = $('trhf').value; TRH.to = $('trhto').value;
+  trCall('getHistory', { q: TRH.q, type: TRH.type, machine: TRH.machine, from: TRH.from, to: TRH.to, limit: 200, offset: offset }, function (r) {
+    TRS.hist.rows = offset ? TRS.hist.rows.concat(r.rows) : r.rows; TRS.hist.total = r.total; TRS.hist.offset = offset; TRS.histVer = r.version;
+    trHistDraw();
+  }, function (e) { $('trHistOut').innerHTML = '<div class="error">' + esc(trErr(e)) + '</div>'; });
+}
+function trHistDraw() {
+  var rows = TRS.hist.rows, sup = trIsSup(), seen = {};
+  var out = '<div class="small" style="margin-bottom:6px">' + TRS.hist.total.toLocaleString('en-IN') + ' line(s)</div>';
+  out += rows.length ? tableHtml([{ t: 'Date' }, { t: 'Entered' }, { t: 'Txn' }, { t: 'Action' }, { t: 'Tool' }, { t: 'Qty', num: 1 }, { t: 'From' }, { t: 'To' }, { t: 'Purpose' }, { t: 'Machine' }, { t: 'By' }, { t: 'Inspector' }, { t: 'Reference / details' }, { t: '' }],
+    rows.map(function (x) {
+      var first = !seen[x.txn_id]; seen[x.txn_id] = 1;
+      var st = x.status === 'REVERSED' ? ' <span class="chip bad">Reversed</span>' : (x.status === 'REVERSAL' ? ' <span class="chip warn">Reversal of ' + esc(x.reverses) + '</span>' : '');
+      var act = (sup && first && !x.status && x.type !== 'OPENING') ? '<button class="tiny" data-tr="revOpen" data-id="' + esc(x.txn_id) + '">Reverse</button> ' + (['ADJUSTMENT', 'CONVERSION'].indexOf(x.type) < 0 ? '<button class="tiny" data-tr="corOpen" data-id="' + esc(x.txn_id) + '">Correct qty</button>' : '') : (sup && first && !x.status ? '<button class="tiny" data-tr="revOpen" data-id="' + esc(x.txn_id) + '">Reverse</button>' : '');
+      return [esc(x.effective_at), esc(x.recorded_at), esc(x.txn_id) + st, esc(TR_TYPE_LABEL[x.type] || x.type), esc(x.tool), '<b>' + trQ(x.qty) + '</b>' + (x.negative ? ' <span class="chip bad">neg</span>' : ''), esc(x.from), esc(x.to), esc(TR_PURPOSE_LABEL[x.purpose] || x.purpose),
+        esc((x.from_machine || '') + (x.to_machine ? ' \u2192 ' + x.to_machine : '')), esc((x.recorded_by || '') + (x.recipient ? ' / to ' + x.recipient : '')), esc((x.inspector || '') + (x.inspection_ref ? ' (' + x.inspection_ref + ')' : '')),
+        esc([x.reference, x.removal_reason, x.notes, x.detail, x.late_reason ? 'Late: ' + x.late_reason : ''].filter(Boolean).join(' | ')), act];
+    })) : '<div class="empty">No movements found</div>';
+  if (TRS.hist.rows.length < TRS.hist.total) out += '<div style="margin-top:8px"><button data-tr="histMore">Load more</button></div>';
+  $('trHistOut').innerHTML = out;
+}
+function trHistCsv() {
+  trCall('getHistory', { q: TRH.q, type: TRH.type, machine: TRH.machine, from: TRH.from, to: TRH.to, limit: 5000, offset: 0 }, function (r) {
+    downloadCsv('tool_room_history.csv', ['Effective', 'Entered', 'Txn', 'Action', 'Tool', 'Qty', 'From', 'To', 'Purpose', 'From machine', 'To machine', 'Recorded by', 'Recipient', 'Inspector', 'Inspection ref', 'Reference', 'Notes', 'Details', 'Negative', 'Status'],
+      r.rows.map(function (x) { return [x.effective_at, x.recorded_at, x.txn_id, TR_TYPE_LABEL[x.type] || x.type, x.tool, x.qty, x.from, x.to, x.purpose, x.from_machine, x.to_machine, x.recorded_by, x.recipient, x.inspector, x.inspection_ref, x.reference, x.notes, x.detail, x.negative ? 'YES' : '', x.status]; }));
+  });
+}
+function trUsage() {
+  var box = $('trUsage'); box.classList.remove('hidden'); box.innerHTML = '<div class="loading">Loading...</div>';
+  trCall('getUsageReport', { from: $('trhf').value, to: $('trhto').value }, function (r) {
+    box.innerHTML = '<h2>Usage report ' + esc((r.from || 'start') + ' to ' + (r.to || 'today')) + '</h2><div class="note">' + esc(r.note) + ' Reversed entries are left out.</div>' +
+      (r.rows.length ? tableHtml([{ t: 'Tool' }, { t: 'Issued', num: 1 }, { t: 'Returned', num: 1 }, { t: 'Return reasons' }, { t: 'Sent for rework', num: 1 }, { t: 'Sent for job work', num: 1 }, { t: 'Scrapped', num: 1 }, { t: 'Lost', num: 1 }, { t: 'Reported life (not proven)' }],
+        r.rows.map(function (o) { return [esc(o.tool), trQ(o.issued), trQ(o.returned), esc(Object.keys(o.reasons).map(function (k) { return (TR_REASON_LABEL[k] || k) + ' ' + o.reasons[k]; }).join(', ')), trQ(o.rework_sent), trQ(o.job_work_sent), trQ(o.scrapped), trQ(o.lost), esc(o.reported.join('; '))]; })) : '<div class="empty">No movements in this period</div>');
+  }, function (e) { box.innerHTML = '<div class="error">' + esc(trErr(e)) + '</div>'; });
+}
+function trRevOpen(id) {
+  trModalOpen('<div class="mhead"><h2>Reverse ' + esc(id) + '</h2><button class="xbtn" data-tr="modalClose">\u2715</button></div><div class="note">The original stays in History. A linked reversal is posted. If other entries depend on this one (inspection, return from vendor), reverse those first.</div>' +
+    '<label class="trl">Reason</label><input type="text" id="trRevWhy" maxlength="300"><div class="note" id="trRevErr" style="color:var(--bad)"></div><div class="btns"><button data-tr="modalClose">Cancel</button><button class="primary" data-tr="revDo" data-id="' + esc(id) + '">Post reversal</button></div>');
+}
+function trRevDo(id) {
+  var why = $('trRevWhy').value.trim(), b = document.querySelector('[data-tr="revDo"]'); b.disabled = true;
+  trCall('reverseTransaction', { txn_id: id, reason: why, request_id: trUid() }, function (r) { trModalClose(); showToast('Reversed ' + id + ' (' + r.txn_id + ')'); trLoadStock(false); trHistLoad(0); }, function (e) { b.disabled = false; $('trRevErr').textContent = trErr(e); });
+}
+function trCorOpen(id) {
+  var rows = TRS.hist.rows.filter(function (x) { return x.txn_id === id; });
+  trModalOpen('<div class="mhead"><h2>Correct quantities of ' + esc(id) + '</h2><button class="xbtn" data-tr="modalClose">\u2715</button></div><div class="note">Posts a linked reversal and a replacement with the new quantity. Use 0 to leave a line out.</div>' +
+    rows.map(function (x) { return '<div class="row"><div>' + esc(x.tool) + ' <span class="small">' + esc(x.from) + ' \u2192 ' + esc(x.to) + '</span></div><input type="number" min="0" step="1" data-line="' + esc(x.line_id) + '" value="' + x.qty + '" style="max-width:110px"></div>'; }).join('') +
+    '<label class="trl">Reason</label><input type="text" id="trCorWhy" maxlength="300"><div class="note" id="trRevErr" style="color:var(--bad)"></div><div class="btns"><button data-tr="modalClose">Cancel</button><button class="primary" data-tr="corDo" data-id="' + esc(id) + '">Post correction</button></div>');
+}
+function trCorDo(id) {
+  var q = {}, ins = document.querySelectorAll('#trModalBody [data-line]');
+  for (var i = 0; i < ins.length; i++) q[ins[i].getAttribute('data-line')] = Number(ins[i].value);
+  var b = document.querySelector('[data-tr="corDo"]'); b.disabled = true;
+  trCall('correctTransaction', { txn_id: id, reason: $('trCorWhy').value.trim(), qtys: q, request_id: trUid() }, function (r) { trModalClose(); showToast('Corrected ' + id); trLoadStock(false); trHistLoad(0); }, function (e) { b.disabled = false; $('trRevErr').textContent = trErr(e); });
+}
+
+// ---------- Pending Work ----------
+function trPendingView() {
+  var body = $('trBody'); if (!body) return;
+  body.innerHTML = '<div class="loading"><div class="spin"></div>Loading...</div>';
+  var trPwDone = function (pw) {
+    TRS.pw = pw; TRS.pwVer = TRS.version;
+    var age = function (d) { return d >= 7 ? '<span class="chip bad">' + d + ' d</span>' : (d >= 3 ? '<span class="chip warn">' + d + ' d</span>' : d + ' d'); };
+    var h = kpiHtml([[pw.lots.length, 'Receipts waiting for inspection', pw.lots.length ? 'bad' : 'ok'], [pw.dispatches.length, 'Open rework / job work', pw.dispatches.length ? 'bad' : 'ok'], [pw.negatives.length, 'Negative balances', pw.negatives.length ? 'bad' : 'ok'], [pw.conflicts.length, 'Catalogue conflicts to review', pw.conflicts.length ? 'bad' : 'ok']]);
+    h += '<div class="card"><h2>Uninspected receipts</h2>' + (pw.lots.length ? tableHtml([{ t: 'Lot' }, { t: 'Tool' }, { t: 'Where' }, { t: 'Still to inspect', num: 1 }, { t: 'Of' , num: 1 }, { t: 'Age' }, { t: 'Reference' }, { t: 'By' }, { t: '' }],
+      pw.lots.map(function (l) { return [esc(l.lot_id), esc(l.tool), esc(l.location_name), '<b>' + trQ(l.unprocessed) + '</b>', trQ(l.qty), age(l.age_days), esc(l.reference), esc(l.by), trCanPost() ? '<button class="tiny" data-tr="inspectLot" data-id="' + esc(l.lot_id) + '">Inspect</button>' : '']; })) : '<div class="empty">Nothing waiting for inspection</div>') + '</div>';
+    h += '<div class="card"><h2>Outstanding rework / job work</h2>' + (pw.dispatches.length ? tableHtml([{ t: 'Dispatch' }, { t: 'Tool' }, { t: 'Now at' }, { t: 'Sent', num: 1 }, { t: 'Returned', num: 1 }, { t: 'Scrapped / lost', num: 1 }, { t: 'Converted', num: 1 }, { t: 'Outstanding', num: 1 }, { t: 'Age' }, { t: 'Job ref' }, { t: '' }],
+      pw.dispatches.map(function (d) { return [esc(d.dispatch_id), esc(d.tool), esc(d.location_name), trQ(d.sent), trQ(d.returned), trQ(d.scrapped), trQ(d.converted), '<b>' + trQ(d.outstanding) + '</b>', age(d.age_days), esc(d.reference), trCanPost() ? '<button class="tiny" data-tr="receiveBack" data-id="' + esc(d.dispatch_id) + '">Receive back</button>' : '']; })) : '<div class="empty">Nothing outstanding at vendors or rework</div>') + '</div>';
+    h += '<div class="card"><h2>Negative balances (exceptions)</h2>' + (pw.negatives.length ? tableHtml([{ t: 'Tool' }, { t: 'Bucket' }, { t: 'Quantity', num: 1 }], pw.negatives.map(function (n) { return [esc(n.tool), esc(n.label), '<span class="neg">' + trQ(n.qty) + '</span>']; })) + '<div class="note">Reconcile after counting. Do not post a fake receipt.</div>' : '<div class="empty">No negative balances</div>') + '</div>';
+    h += '<div class="card"><h2>Catalogue conflicts</h2>' + (pw.conflicts.length ? tableHtml([{ t: 'Product / tool' }, { t: 'BOM lines', num: 1 }, { t: 'Specs' }, { t: 'Machines' }, { t: 'Life' }], pw.conflicts.map(function (c) { return [esc(c.display), c.n, esc(c.specs.join(' | ')), esc(c.machines.join(', ')), esc(c.lives.join(' / '))]; })) + (trIsSup() ? '<div style="margin-top:8px"><button data-tr="sub" data-v="admin">Review in Catalogue &amp; Settings</button></div>' : '<div class="note">A supervisor must review these.</div>') : '<div class="empty">No repeated BOM names waiting for review</div>') + '</div>';
+    if (pw.incomplete.length) h += '<div class="card"><h2>Incomplete transactions</h2><div class="warnbox">These were interrupted while saving. They have no stock effect yet.</div>' + tableHtml([{ t: 'Txn' }, { t: 'Action' }, { t: 'Entered' }, { t: 'By' }, { t: 'Lines', num: 1 }, { t: '' }], pw.incomplete.map(function (x) { return [esc(x.txn_id), esc(TR_TYPE_LABEL[x.type] || x.type), esc(x.recorded_at), esc(x.recorded_by), x.lines, trIsSup() ? '<button class="tiny" data-tr="recover" data-id="' + esc(x.txn_id) + '">Recover</button>' : '']; })) + '</div>';
+    $('trBody').innerHTML = h;
+  };
+  if (TRS.pw && TRS.pwVer === TRS.version) { trPwDone(TRS.pw); return; }
+  trCall('getPendingWork', undefined, trPwDone);
+}
+
+// ---------- Catalogue & Settings ----------
+function trAdminView() {
+  var body = $('trBody'); if (!body) return;
+  var s = TRS.settings;
+  var h = '<div class="card"><h2>Application settings</h2><div class="note">All users allowed into this web app can view and edit its data. The signed-in user is recorded on changes.</div><div class="trgrid">' +
+    '<div><label class="trl">Inspectors (names or emails, suggestions)</label><textarea id="adIns" rows="3">' + esc((s.inspectors || []).join('\n')) + '</textarea></div>' +
+    '<div><label class="trl">Cutover ID</label><input type="text" id="adCut" value="' + esc(s.cutover_ref || '') + '" maxlength="60"><label class="trl" style="margin-top:8px">Cutover time</label><input type="text" id="adCutT" value="' + esc(s.cutover_time || '') + '" placeholder="2026-12-01 09:00" maxlength="30"></div></div>' +
+    '<label class="small" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" id="adNeg"' + (s.allow_negative_stock ? ' checked' : '') + '> Allow negative stock (warning only). Untick later to block movements that need more than the recorded balance.</label>' +
+    '<label class="small" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" id="adPlan"' + (s.use_ledger_for_planning ? ' checked' : '') + '> Use the ledger as the stock source in Die Requirement for tools that have an opening balance (cutover switch)</label>' +
+    '<button class="primary" data-tr="adSave">Save settings</button> <button data-tr="adRebuild">Check ledger</button> <span class="small" id="adMsg"></span></div>';
+  h += '<div class="card"><h2>Catalogue: tools from the Die BOM</h2><div class="note">Each product code + tool name becomes one stock type. Names that repeat in the BOM (different machines, specs or life) are not merged automatically: tick <b>Merge</b> to make them one stock type, or fix the BOM names first. Punctuation and suffixes such as AFL-D-1301 T and AFL-D-1301(T) stay separate.</div>' +
+    '<button data-tr="adPreview">Preview BOM sync</button> <span id="adSyncMsg" class="small"></span><div id="adSync"></div></div>';
+  h += '<div class="card"><h2>Opening balances</h2><div class="note">One line per tool and bucket: <b>Product/tool name, location, condition, quantity, COUNTED or ESTIMATED</b>. Location: Tool Room, Floor, Internal Rework or a vendor name. Condition: Ready, Pending Inspection or Needs Rework. Each line is imported once per cutover ID. Tools you do not list stay marked <b>Opening stock not verified</b>.</div>' +
+    '<label class="trl">Cutover ID</label><input type="text" id="opRef" value="' + esc(s.cutover_ref || '') + '" maxlength="60" style="max-width:260px"><label class="trl" style="margin-top:8px">Lines</label><textarea id="opText" rows="7" placeholder="AFL-D-1301/Quill, Tool Room, Ready, 5, COUNTED"></textarea>' +
+    '<div style="margin-top:8px"><button class="primary" data-tr="opImport">Import opening balances</button> <span class="small" id="opMsg"></span></div><div id="opOut"></div></div>';
+  h += '<div class="card"><h2>Tools in the catalogue</h2><div class="row"><input type="text" id="adToolQ" placeholder="Search tool"></div><div id="adTools"></div></div>';
+  body.innerHTML = h;
+  trAdminTools();
+}
+function trAdminTools() {
+  var q = ($('adToolQ') || {}).value || '', rows = TRS.tools.filter(function (t) { return matchFields(q, [t.display_name, t.specs]); }).slice(0, 100);
+  var el = $('adTools'); if (!el) return;
+  el.innerHTML = tableHtml([{ t: 'Tool' }, { t: 'Specs' }, { t: 'Owned', num: 1 }, { t: 'Status' }, { t: '' }], rows.map(function (t) {
+    return [esc(t.display_name), esc(t.specs), trQ(t.owned), t.active ? '<span class="chip ok">Active</span>' : '<span class="chip">Archived</span>',
+      '<button class="tiny" data-tr="rename" data-id="' + esc(t.tool_id) + '">Rename</button> <button class="tiny" data-tr="archive" data-id="' + esc(t.tool_id) + '" data-on="' + (t.active ? '0' : '1') + '">' + (t.active ? 'Archive' : 'Restore') + '</button>'];
+  })) + '<div class="small">Showing up to 100. Search to narrow.</div>';
+}
+function trAdSave() {
+  var p = { inspectors: $('adIns').value.split(/[\s,;]+/).filter(Boolean).join(','), allow_negative_stock: $('adNeg').checked, use_ledger_for_planning: $('adPlan').checked, cutover_ref: $('adCut').value, cutover_time: $('adCutT').value };
+  trCall('saveToolRoomSettings', p, function () { trSay('adMsg', 'Saved.'); trInit2(); }, function (e) { trSay('adMsg', trErr(e)); });
+}
+function trInit2() { trCall('getToolRoomInit', undefined, function (r) { TRS.actor = r.actor; TRS.settings = r.settings; }); }
+var TR_SYNC = null;
+function trAdPreview() {
+  if (!$('adSyncMsg')) return;
+  trSay('adSyncMsg', 'Reading the BOM...');
+  trCall('previewBOMSync', undefined, function (r) {
+    TR_SYNC = r; var s = r.summary;
+    trSay('adSyncMsg', '');
+    var h = '<div class="note">BOM lines: ' + s.lines + ' \u00b7 unique product/tool names: ' + s.keys + ' \u00b7 repeated names: ' + s.repeated + ' \u00b7 Part Code (column A) blank on ' + s.blankPartCode + ' lines (not needed) \u00b7 already in catalogue: ' + s.mapped + ' \u00b7 new: ' + s.newKeys + ' \u00b7 need review: ' + s.review + '</div>';
+    if (!r.groups.length) { if ($('adSync')) $('adSync').innerHTML = h + '<div class="empty">Everything in the BOM is already in the catalogue.</div>'; return; }
+    h += '<div style="margin:8px 0"><button class="tiny" data-tr="adAllNew">Tick all new (not repeated)</button> <button class="primary" data-tr="adApply">Add ticked to catalogue</button> <span id="adApplyMsg" class="small"></span></div>';
+    h += tableHtml([{ t: 'Add' }, { t: 'Product / tool' }, { t: 'BOM lines', num: 1 }, { t: 'Specs' }, { t: 'Machines' }, { t: 'Life' }, { t: 'Status' }],
+      r.groups.slice(0, 400).map(function (g, i) {
+        return ['<input type="checkbox" data-sync="' + i + '">', esc(g.display), g.n, esc(g.specs.join(' | ')), esc(g.machines.join(', ')), esc(g.lives.join(' / ')),
+          g.status === 'REVIEW' ? '<span class="chip warn">Repeated' + (g.conflict ? ', values differ' : '') + '</span> <label class="small"><input type="checkbox" data-merge="' + i + '"> Merge into one stock type</label>' : '<span class="chip ok">New</span>'];
+      }));
+    if (r.groups.length > 400) h += '<div class="small">Showing the first 400 of ' + r.groups.length + '. Apply these, then preview again.</div>';
+    if ($('adSync')) $('adSync').innerHTML = h;
+  }, function (e) { trSay('adSyncMsg', trErr(e)); });
+}
+function trAdApply() {
+  var keys = [], dec = {}, boxes = document.querySelectorAll('[data-sync]');
+  for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) { var g = TR_SYNC.groups[Number(boxes[i].getAttribute('data-sync'))]; keys.push(g.key); var m = document.querySelector('[data-merge="' + boxes[i].getAttribute('data-sync') + '"]'); if (m && m.checked) dec[g.key] = 'MERGE'; }
+  if (!keys.length) { trSay('adApplyMsg', 'Tick at least one.'); return; }
+  trSay('adApplyMsg', 'Working...');
+  trCall('applyBOMMapping', { keys: keys, decisions: dec }, function (r) {
+    trSay('adApplyMsg', 'Added ' + r.created + '.' + (r.skipped.length ? ' Skipped ' + r.skipped.length + ' (repeated names need Merge ticked).' : ''));
+    trLoadStock(false); setTimeout(trAdPreview, 800);
+  }, function (e) { trSay('adApplyMsg', trErr(e)); });
+}
+function trOpImport() {
+  var ref = $('opRef').value.trim(), lines = $('opText').value.split(/\n/).map(function (x) { return x.trim(); }).filter(Boolean), out = [], bad = [];
+  if (!ref) { trSay('opMsg', 'Enter the cutover ID.'); return; }
+  var locByName = {}; TRS.locs.forEach(function (l) { if (l.category !== 'ACCOUNT') locByName[l.name.toLowerCase()] = l.id; });
+  var condMap = { ready: 'READY', pending: 'PENDING', 'pending inspection': 'PENDING', rework: 'REWORK', 'needs rework': 'REWORK' };
+  lines.forEach(function (ln, i) {
+    var a = ln.split(','), t = trToolByText(a[0]), loc = locByName[String(a[1] || '').trim().toLowerCase()], cond = condMap[String(a[2] || '').trim().toLowerCase()], q = Number(a[3]), basis = String(a[4] || '').trim().toUpperCase();
+    if (!t || !loc || !cond || !(q >= 0) || q !== Math.floor(q) || (basis !== 'COUNTED' && basis !== 'ESTIMATED')) { bad.push('Line ' + (i + 1) + ': ' + ln); return; }
+    if (q > 0) out.push({ tool_id: t.tool_id, qty: q, to_location: loc, to_condition: cond, basis: basis });
+  });
+  if (bad.length) { $('opOut').innerHTML = '<div class="error">Fix these lines first:\n' + esc(bad.join('\n')) + '</div>'; return; }
+  var batches = [], k; for (k = 0; k < out.length; k += 30) batches.push(out.slice(k, k + 30));
+  var done = 0, failed = [];
+  var next = function () {
+    if (!batches.length) { trSay('opMsg', 'Imported ' + done + ' line(s).' + (failed.length ? ' Problems: ' + failed.join(' | ') : '')); trLoadStock(false); return; }
+    var b = batches.shift(), rid = 'OPEN-' + ref.replace(/[^A-Za-z0-9]+/g, '_') + '-' + b.map(function (x) { return x.tool_id.slice(3) + x.to_location.slice(4, 6) + x.to_condition[0] + x.qty; }).join('').slice(0, 60) + '-' + b.length;
+    trSay('opMsg', 'Importing... ' + done);
+    google.script.run.withSuccessHandler(function () { done += b.length; next(); }).withFailureHandler(function (e) { failed.push(trErr(e)); next(); }).postTransaction({ type: 'OPENING', reference: ref, lines: b, request_id: rid.length >= 8 ? rid : rid + '-xxxxxxxx' });
+  };
+  next();
+}
+function trRename(id) {
+  var t = TRS.byId[id]; if (!t) return;
+  trModalOpen('<div class="mhead"><h2>Rename tool</h2><button class="xbtn" data-tr="modalClose">\u2715</button></div><div class="note">The tool keeps its ID, stock and history. The old name stays as an alias so the BOM line still maps.</div><label class="trl">Product code</label><input type="text" id="rnP" value="' + esc(t.product_code) + '"><label class="trl">Tool name</label><input type="text" id="rnN" value="' + esc(t.tool_name) + '"><div class="note" id="trRevErr" style="color:var(--bad)"></div><div class="btns"><button data-tr="modalClose">Cancel</button><button class="primary" data-tr="rnDo" data-id="' + esc(id) + '">Rename</button></div>');
+}
+
+// ---------- planning link (Die Requirement uses ledger stock for migrated tools) ----------
+function trPlanningLoad() {
+  google.script.run.withSuccessHandler(function (link) { trApplyPlanning(link); }).withFailureHandler(function () {}).getToolRoomPlanning();
+}
+function trApplyPlanning(link) {
+  TRS.planning = link;
+  if (!link || !link.enabled || !window.D) return;
+  var seen = {}, any = false;
+  D.slice().sort(function (a, b) { return num(a.row) - num(b.row); }).forEach(function (r) {
+    if (r.stockSheet === undefined) r.stockSheet = r.stock0;
+    var id = link.map[trKey(r.item, r.part)] || link.map[trKey(r.item, r._b ? r._b.part : r.part)], s = id ? link.stock[id] : null;
+    if (s && s.migrated) { r.ledger = true; any = true; r.ledgerFloor = s.floor; r.ledgerPending = s.pending; r.stock0 = seen[id] ? '0' : String(s.ready); seen[id] = 1; }     // a tool's stock is counted once, on its first BOM line
+    else { r.ledger = false; r.stock0 = r.stockSheet; }
+    applyDieNums(r);
+  });
+  if (any) { recalcAll(); renderTab(CURRENT_TAB); }
+}
+
+// ---------- events ----------
+document.addEventListener('click', function (e) {
+  var el = e.target.closest ? e.target.closest('[data-tr]') : null;
+  if (e.target && e.target.id === 'trModal') { trModalClose(); return; }
+  if (!el || el.tagName === 'SELECT') return;
+  var a = el.getAttribute('data-tr'), id = el.getAttribute('data-id');
+  if (a === 'drawer') { e.preventDefault(); trDrawer(id); }
+  else if (a === 'sub') { TRS.sub = el.getAttribute('data-v'); trModalClose(); trShell(); }
+  else if (a === 'reload') { if (!TRS.loaded) { TRS.loaded = false; trRender(); } else trLoadStock(false); }
+  else if (a === 'stockMore') { TRS.stockLimit += 200; trStockView(); }
+  else if (a === 'stockCsv') trStockCsv();
+  else if (a === 'modalClose') trModalClose();
+  else if (a === 'moveFor') { trModalClose(); TRS.sub = 'move'; TRS.act = 'ISSUE'; trShell(); TRS.pendingPrefill = id; }
+  else if (a === 'act') { TRS.act = el.getAttribute('data-v'); TRS.mode = 'OUT'; trFormBuild(); }
+  else if (a === 'addLine') trAddLine();
+  else if (a === 'delLine') { var ln = el.closest('.trline'); if (document.querySelectorAll('#trLines .trline').length > 1) ln.parentNode.removeChild(ln); }
+  else if (a === 'save') trSave();
+  else if (a === 'resetForm') trFormBuild();
+  else if (a === 'histGo') trHistLoad(0);
+  else if (a === 'histMore') trHistLoad(TRS.hist.rows.length);
+  else if (a === 'histCsv') trHistCsv();
+  else if (a === 'usage') trUsage();
+  else if (a === 'revOpen') trRevOpen(id);
+  else if (a === 'revDo') trRevDo(id);
+  else if (a === 'corOpen') trCorOpen(id);
+  else if (a === 'corDo') trCorDo(id);
+  else if (a === 'inspectLot') { TRS.sub = 'move'; TRS.act = 'INSPECT'; trShell(); TRS.pendingPrefill = { lot: id }; }
+  else if (a === 'receiveBack') { TRS.sub = 'move'; TRS.act = 'TRANSFER'; TRS.mode = 'BACK'; trShell(); TRS.pendingPrefill = { dispatch: id }; }
+  else if (a === 'recover') trCall('recoverTransaction', { txn_id: id }, function () { showToast('Recovered ' + id); trLoadStock(false); trPendingView(); });
+  else if (a === 'adSave') trAdSave();
+  else if (a === 'adRebuild') trCall('rebuildStock', undefined, function (r) { trSay('adMsg', r.transactions + ' transactions, ' + r.lines + ' lines, ' + r.negative_buckets + ' negative bucket(s).'); trLoadStock(false); });
+  else if (a === 'adPreview') trAdPreview();
+  else if (a === 'adApply') trAdApply();
+  else if (a === 'adAllNew') { var bx = document.querySelectorAll('[data-sync]'); for (var i = 0; i < bx.length; i++) { var g = TR_SYNC.groups[Number(bx[i].getAttribute('data-sync'))]; bx[i].checked = g.status === 'NEW'; } }
+  else if (a === 'opImport') trOpImport();
+  else if (a === 'rename') trRename(id);
+  else if (a === 'rnDo') trCall('renameTool', { tool_id: id, product_code: $('rnP').value, tool_name: $('rnN').value }, function () { trModalClose(); showToast('Renamed'); trLoadStock(false); }, function (er) { $('trRevErr').textContent = trErr(er); });
+  else if (a === 'archive') trCall('archiveTool', { tool_id: id, active: el.getAttribute('data-on') === '1' }, function () { showToast('Done'); trLoadStock(false); }, function (er) { showToast(trErr(er)); });
+  else if (a === 'viewStock') { e.preventDefault(); TRS.sub = 'stock'; TRF.q = el.getAttribute('data-item') + ' ' + el.getAttribute('data-part'); showTab('toolroom'); window.scrollTo(0, 0); }
+  else if (a === 'recordFor') { e.preventDefault(); TRS.sub = 'move'; TRS.act = 'ISSUE'; TRS.pendingPrefill = { text: el.getAttribute('data-item') + '/' + el.getAttribute('data-part') }; showTab('toolroom'); window.scrollTo(0, 0); }
+});
+document.addEventListener('change', function (e) {
+  var t = e.target; if (!t || !t.getAttribute) return;
+  var a = t.getAttribute('data-tr');
+  if (a === 'mode') { TRS.mode = t.value; trFormBuild(); }
+  else if (a === 'rkind') { TRS.rkind = t.value; trFormBuild(); }
+  else if (a === 'dest') { var nv = $('trNewVendor'); if (nv) nv.classList.toggle('hidden', t.value !== '__NEW'); }
+  var f = t.getAttribute('data-trf');
+  if (f) { if (t.type === 'checkbox') TRF[f] = t.checked; else TRF[f] = t.value; TRS.stockLimit = 200; if (f === 'asof' || f === 'late') trLoadStock(false); else trStockView(); }
+  if (t.getAttribute('data-h') === 'effective_at') trCheckLate();
+  var line = t.closest ? t.closest('.trline') : null; if (line) trHint(line);
+});
+document.addEventListener('input', function (e) {
+  var t = e.target; if (!t || !t.getAttribute) return;
+  if (t.getAttribute('data-trf') === 'q') { TRF.q = t.value; TRS.stockLimit = 200; trStockView(); return; }
+  if (t.id === 'adToolQ') { trAdminTools(); return; }
+  var line = t.closest ? t.closest('.trline') : null; if (line) trHint(line);
+});
+// open a form with something already selected (from Stock, Pending Work, Die BOM)
+var trFormBuildOrig = trFormBuild;
+trFormBuild = function (prefill) {
+  var pf = prefill || TRS.pendingPrefill; TRS.pendingPrefill = null;
+  if (typeof pf === 'string') pf = { tool_id: pf };
+  if (pf && pf.text) { var t = trToolByText(pf.text); pf = t ? { tool_id: t.tool_id } : null; }
+  trFormBuildOrig(pf);
+};
+</script>
