@@ -4,7 +4,7 @@
 <base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tool & Die - Tool &amp; Die BOM</title>
+<title>Adinath Forging - Tool &amp; Die BOM</title>
 <style>
   :root {
     --bg: #f4f5f7; --card: #ffffff; --text: #1b1e23; --muted: #6a7280;
@@ -128,6 +128,17 @@
   input.cellin.bad { outline: 2px solid var(--bad); }
   input.cellin.wide { width: 140px; text-align: left; }
   input.cellin.txt { width: 210px; text-align: left; }
+  /* Add die lines form */
+  .dahead { display: grid; grid-template-columns: 110px 1fr 90px 160px; gap: 8px 10px; align-items: center; margin: 10px 0; }
+  .dahead label { font-weight: 600; margin: 0; }
+  .dahead .daname { grid-column: 2 / 5; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; min-height: 34px; }
+  table.datable { width: 100%; border-collapse: collapse; }
+  table.datable th { text-align: center; white-space: nowrap; }
+  table.datable td { padding: 3px; }
+  table.datable input { width: 100%; min-width: 80px; padding: 6px 7px; }
+  table.datable input.dalife { min-width: 70px; max-width: 90px; }
+  .dtrack td.n, .dtrack th.n { text-align: right; }
+  @media (max-width: 640px) { .dahead { grid-template-columns: 90px 1fr; } .dahead .daname { grid-column: 2; } }
   .rqbal { font-size: 14px; }
   .roletag { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 
@@ -501,7 +512,7 @@
 <header>
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="2" fill="var(--accent)"/><path d="M16 6.5l7.5 4.2v8.6L16 23.5l-7.5-4.2v-8.6z" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><circle cx="16" cy="15" r="3" fill="#fff"/></svg>
-    <div><b>Tool & Die</b><span>Tool &amp; Die BOM</span></div>
+    <div><b>Adinath Forging</b><span>Tool &amp; Die BOM</span></div>
   </div>
   <span class="roletag" id="roleTag"></span>
   <div class="grow"></div>
@@ -722,6 +733,7 @@
           </div>
           <button data-act="dbClear">Clear</button>
           <button data-act="dbExport">Export CSV</button>
+          <button class="primary" data-act="daOpen" title="Add new die lines to an item">+ Add die lines</button>
         </div>
       </div>
       <div class="card" id="dbOut"></div>
@@ -783,6 +795,14 @@
               <option value="required">Total Required Qty &gt; 0</option>
               <option value="bal">Balance Qty &gt; 0</option>
               <option value="pend">Pending Qty &gt; 0</option>
+            </select>
+            <select id="dqDue" aria-label="Target date filter">
+              <option value="">All target dates</option>
+              <option value="overdue">Overdue</option>
+              <option value="thisweek">Due this week</option>
+              <option value="nextweek">Due next week</option>
+              <option value="notarget">Pending for target date</option>
+              <option value="later">Due later</option>
             </select>
           <div class="ms" id="ms-colsDreq">
             <button type="button" class="msbtn" id="msb-colsDreq" data-act="msToggle" data-ms="colsDreq"><span id="msl-colsDreq">Columns</span><span class="small">&#9662;</span></button>
@@ -945,6 +965,8 @@
 
     <datalist id="itemList"></datalist>
     <datalist id="srcList"></datalist>
+    <datalist id="mcList"></datalist>
+    <datalist id="typeList"></datalist>
   </div>
 </main>
 <style id="colStyle"></style>
@@ -1018,8 +1040,32 @@
     <div class="note" id="dlErr" style="color:var(--bad)"></div>
     <div class="btns">
       <button class="hidden" id="dlResetBtn" data-act="dlReset">Reset to sheet</button>
+      <button class="hidden" id="dlRemoveBtn" data-act="dlRemove">Remove line</button>
       <button data-act="dlCancel">Cancel</button>
       <button class="primary" id="dlSave" data-act="dlSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="modalbg hidden" id="daModal">
+  <div class="modal" style="max-width:900px">
+    <div class="mhead"><h2>Add die lines</h2><button class="xbtn" data-act="daCancel" title="Close" aria-label="Close">✕</button></div>
+    <div class="dahead">
+      <label for="daItem">Item Code</label><input type="text" id="daItem" list="itemList" placeholder="e.g. AFL-4-594" autocomplete="off">
+      <label for="daMc">Mc No.</label><input type="text" id="daMc" list="mcList" placeholder="e.g. BM-01" autocomplete="off">
+      <label>Item Name</label><div class="daname" id="daName"><span class="small">Type the item code</span></div>
+    </div>
+    <div class="small" id="daHint" style="margin-bottom:6px"></div>
+    <div class="tablewrap" style="max-height:46vh"><table class="datable">
+      <thead><tr><th>Tool Type</th><th>Tool Name</th><th>Specs</th><th>Life</th><th>Source</th><th></th></tr></thead>
+      <tbody id="daRows"></tbody>
+    </table></div>
+    <div class="btnrow" style="margin-top:8px"><button type="button" class="tiny" data-act="daAddRow">+ Add row</button> <button type="button" class="tiny" data-act="daAddRows">+ 5 rows</button></div>
+    <div class="note">Empty rows are skipped. Forging Plan Qty and Setting No. are taken from the item's other lines on the same machine. Saved in the web app only; the Google Sheet is not changed.</div>
+    <div class="note" id="daErr" style="color:var(--bad)"></div>
+    <div class="btns">
+      <button data-act="daCancel">Cancel</button>
+      <button class="primary" id="daSave" data-act="daSave">Save lines</button>
     </div>
   </div>
 </div>
@@ -1164,11 +1210,12 @@
     });
     return h + '</tbody></table></div>';
   }
-  function barsHtml(items, valFmt) {
+  function barsHtml(items, valFmt, act) {                // act: label becomes a link with data-act=act, data-v=label
     if (!items.length) return '<div class="empty">No data</div>';
     var max = Math.max.apply(null, items.map(function (i) { return i.value; })) || 1;
     return items.map(function (i) {
-      return '<div class="bar"><span class="lbl" title="' + esc(i.label) + '">' + esc(i.label) + '</span>' +
+      var lbl = act ? '<a href="#" data-act="' + act + '" data-v="' + esc(i.label) + '" title="Open in Die Requirement">' + esc(i.label) + '</a>' : esc(i.label);
+      return '<div class="bar"><span class="lbl" title="' + esc(i.label) + '">' + lbl + '</span>' +
              '<span class="track"><span class="fill" style="display:block;width:' + Math.max(2, i.value / max * 100) + '%"></span></span>' +
              '<span class="val">' + esc(valFmt ? valFmt(i.value) : fmt(i.value)) + '</span></div>';
     }).join('');
@@ -1215,12 +1262,14 @@
       '<li>Each row is one die part line. Use the filters (item, search, schedule, machine, part type, source) to narrow the list. <b>Columns</b> hides or shows columns and <b>Export CSV</b> downloads what you see.</li>' +
       '<li>Type an item code in the search box to see that item with <b>Print view</b>, <b>Compare</b> and <b>Simulate</b> buttons.</li>' +
       '<li><b>Edit</b> (first column) changes the part / tool name, specs, life and source of the line. Required and Balance are recalculated.</li>' +
+      '<li><b>+ Add die lines</b> opens a form: Item Code, Mc No. (Item Name fills by itself), then rows of Tool Type, Tool Name, Specs, Life and Source. <b>+ Add row</b> adds more rows. New lines show a <b>new</b> chip; Edit or Remove them from the Edit button.</li>' +
       '<li>Remarks and target date are typed in the <b>Die Requirement</b> sheet.</li>' +
       '<li>Everything is saved in the web app only. The Google Sheet is not changed.</li></ul>' },
     dbReq: { t: 'Die Requirement', h: '<ul>' +
       '<li>Type in Stock, Manual adj, Purchased, Target date and Remarks. Everything saves by itself (no Save button) and stays in the web app.</li>' +
       '<li><b>Rqd</b> = Forging Plan Qty / Life. <b>Balance</b> = (Rqd \u2212 Stock + Manual adj) rounded up, less Received. <b>Pending</b> = Balance \u2212 Purchased. These are calculated while you type.</li>' +
-      '<li>M/c No. and Setting No. come from the Google Sheet. You can filter by Setting No. as well as item, part, part type, machine and source.</li></ul>' }
+      '<li>M/c No. and Setting No. come from the Google Sheet. You can filter by Setting No. as well as item, part, part type, machine and source.</li>' +
+      '<li>The target date box shows Overdue, Due this week, Due next week or lines without a target date (only lines with Balance &gt; 0).</li></ul>' }
   };
   function helpOpen(key) {
     var x = HELP[key]; if (!x) return;
@@ -1235,6 +1284,7 @@
     if (e.target && e.target.id === 'helpModal') { helpClose(); return; }
     if (e.target && e.target.id === 'msgModal') { msgClose(); return; }
     if (e.target && e.target.id === 'dlModal') { dlClose(); return; }
+    if (e.target && e.target.id === 'daModal') { daClose(); return; }
     if (e.target && e.target.id === 'tlModal') { tlClose(); return; }
     if (e.target && e.target.id === 'modal') { closeModal(); return; }   // click on dark area = close
     if (!(e.target.closest && e.target.closest('.ms'))) msCloseAll();      // click outside a dropdown closes it
@@ -1286,6 +1336,17 @@
     else if (act === 'dlEdit') dlOpen(el.getAttribute('data-id'));
     else if (act === 'dlSave') dlSave();
     else if (act === 'dlReset') dlReset();
+    else if (act === 'dlRemove') dlRemove();
+    else if (act === 'daOpen') daOpen();
+    else if (act === 'daCancel') daClose();
+    else if (act === 'daSave') daSave();
+    else if (act === 'daAddRow') daAddRows(1);
+    else if (act === 'daAddRows') daAddRows(5);
+    else if (act === 'daDelRow') { var dtr = el.closest('tr'); if ($('daRows').querySelectorAll('tr').length > 1) dtr.parentNode.removeChild(dtr); else dtr.querySelectorAll('input').forEach(function (i) { i.value = ''; }); }
+    else if (act === 'svDieAdd') svArm('g:' + el.getAttribute('data-id'), function () { var ar = dieFind(el.getAttribute('data-id')); if (ar) removeDieAdded(ar); });
+    else if (act === 'ovSrc') { e.preventDefault(); openDq({ status: 'bal', source: el.getAttribute('data-v') }); }
+    else if (act === 'ovDue') { e.preventDefault(); openDq({ status: 'bal', due: el.getAttribute('data-v') }); }
+    else if (act === 'dashItem') { e.preventDefault(); dashItemOpen(el.getAttribute('data-item'), el.getAttribute('data-mc')); }
     else if (act === 'dlCancel') dlClose();
     else if (act === 'tbSheet') { TB_SHEET = el.getAttribute('data-sheet') === 'req' ? 'req' : 'master'; renderToolBomPage(); }
     else if (act === 'rqClear') clearReqd();
@@ -1333,6 +1394,7 @@
     else if (id === 'dbSearch') { DB_LIMIT = PAGE; renderDieBom(); }
     else if (id === 'whereSearch') renderWhere();
     else if (id === 'svSearch') renderSaved();
+    else if (id === 'daItem') daItemChanged();
     else if (id === 'helpSearch') renderHelp();
     else if (id === 'bomNaSearch') renderBomNA();
     else if (id === 'plSearch') renderPurchase();
@@ -1346,7 +1408,7 @@
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'dr') { drChanged(e.target); return; }
     if (e.target && e.target.getAttribute && e.target.getAttribute('data-act') === 'msPick') { msPick(e.target.getAttribute('data-ms'), e.target.getAttribute('data-v'), !!e.target.checked); return; }
     if (id === 'inclReq') { INCLUDE_REQ = !!e.target.checked; recalcAll(); renderTab(CURRENT_TAB); }
-    else if (id === 'dqStatus') renderDieReq();
+    else if (id === 'dqStatus' || id === 'dqDue') { DQ_LIMIT = PAGE; renderDieReq(); }
     else if (id === 'rqStatus') renderToolReq();
     else if (id === 'plStatus') renderPurchase();
     
@@ -1396,8 +1458,8 @@
     STOCKS = TB.stocks || {};
     applyToolOverlays(TB);
     applyDieOverlays(data.db || {});
-    var srcSeen = {}; D.forEach(function (r) { var v = String(r.source || '').trim(); if (v && v !== '-') srcSeen[v] = 1; });
-    $('srcList').innerHTML = Object.keys(srcSeen).sort().map(function (v) { return '<option value="' + esc(v) + '"></option>'; }).join('');
+    ((data.db || {}).dbAdds || []).forEach(function (a) { D.push(dieAddRow(a)); });
+    fillDieLists();
     R.forEach(function (r) { r.req0 = r.req; r.final0 = r.final; });
     REQS = data.reqs || [];
     INCLUDE_REQ = $('inclReq').checked;
@@ -1485,6 +1547,7 @@
       [money(lossValue), 'Total tool loss value'],
       [openActs, 'Open loss actions', openActs ? 'bad' : 'ok']
     ]);
+    out += dueTrackerHtml(short);
 
     var byMc = group(short, function (r) { return r.mc || '(none)'; });
     var byVen = group(short, function (r) { return vendorKey(r.source); });
@@ -1493,13 +1556,36 @@
 
     out += '<div class="grid2">' +
       '<div class="card"><h2>Die parts short, by machine</h2>' + barsHtml(topN(byMc, 10, function (a) { return a.length; })) + '</div>' +
-      '<div class="card"><h2>Die parts short, by vendor / source</h2>' + barsHtml(topN(byVen, 10, function (a) { return a.length; })) + '</div>' +
+      '<div class="card"><h2>Die parts short, by vendor / source</h2>' + barsHtml(topN(byVen, 10, function (a) { return a.length; }), null, 'ovSrc') + '<div class="note">Click a source to open its short lines in Die Requirement.</div></div>' +
       '<div class="card"><h2>Tool requirement, by section (' + (reqdValue > 0 ? 'value' : 'final qty') + ')</h2>' +
         barsHtml(topN(reqBySec, 10, function (a) { return reqdValue > 0 ? sum(a, function (r) { return num(r.final) * num(r.rate); }) : sum(a, function (r) { return num(r.final); }); }), reqdValue > 0 ? money : null) + '</div>' +
       '<div class="card"><h2>Tool loss value, by tool</h2>' +
         barsHtml(topN(lossByTool, 10, function (a) { return sum(a, function (r) { return num(r.value); }); }), money) + '</div>' +
       '</div>';
     $('tab-overview').innerHTML = out;
+  }
+
+  // Target date tracker: die lines with balance, by target date
+  function dueTrackerHtml(short) {
+    var b = group(short, dueBucket), cls = { overdue: 'bad', thisweek: 'warn', nextweek: 'warn', notarget: '' };
+    var t = today0(), ws = weekStart(t), we = new Date(ws); we.setDate(ws.getDate() + 6);
+    var nws = new Date(ws); nws.setDate(ws.getDate() + 7); var nwe = new Date(ws); nwe.setDate(ws.getDate() + 13);
+    var when = { overdue: 'Target date before today', thisweek: fmtDate(t) + ' to ' + fmtDate(we), nextweek: fmtDate(nws) + ' to ' + fmtDate(nwe), notarget: 'No target date entered' };
+    var rows = DUE_ORDER.map(function (k) {
+      var list = b[k] || [], items = {}, srcs = {};
+      list.forEach(function (r) { items[r.item] = 1; srcs[vendorKey(r.source)] = 1; });
+      var n = list.length;
+      return ['<a href="#" data-act="ovDue" data-v="' + k + '"><b>' + esc(DUE_LABELS[k]) + '</b></a>',
+              '<span class="small">' + esc(when[k]) + '</span>',
+              n ? '<a href="#" data-act="ovDue" data-v="' + k + '"><span class="chip ' + (cls[k] || '') + '">' + n.toLocaleString('en-IN') + '</span></a>' : '<span class="chip ok">0</span>',
+              esc(Object.keys(items).length.toLocaleString('en-IN')),
+              esc(fmt(sum(list, function (r) { return num(r.bal); }))),
+              esc(Object.keys(srcs).length.toLocaleString('en-IN')),
+              n ? '<a href="#" data-act="ovDue" data-v="' + k + '">Open list \u2192</a>' : ''];
+    });
+    return '<div class="card dtrack"><h2>Target dates: die tools with balance</h2>' +
+      tableHtml([{ t: 'Status' }, { t: 'Target date' }, { t: 'Tools (lines)', num: 1 }, { t: 'Items', num: 1 }, { t: 'Balance qty', num: 1 }, { t: 'Sources', num: 1 }, { t: '' }], rows) +
+      '<div class="note">Counts die lines with Balance &gt; 0. Week = Monday to Sunday. Click a row to open the list in Die Requirement. Target dates are typed in Die Requirement.</div></div>';
   }
 
   // ============ Tool BOM and Die BOM (separate views) ============
@@ -1919,7 +2005,8 @@
   function dlOpen(id) {
     var r = dieFind(id); if (!r) return;
     DL.id = id;
-    $('dlTitle').textContent = 'Edit die line';
+    $('dlTitle').textContent = r.dieAdded ? 'Edit added die line' : 'Edit die line';
+    $('dlRemoveBtn').classList.toggle('hidden', !r.dieAdded); $('dlRemoveBtn').textContent = 'Remove line'; DL.arm = false;
     $('dlSub').textContent = r.item + ' ' + (NAME_BY_CODE[r.item] || '') + ' / M/C ' + r.mc + (r.setting && r.setting !== '-' ? ' / setting ' + r.setting : '') + '  (only the boxes below can be changed)';
     $('dlPart').value = r.part; $('dlSpecs').value = r.specs; $('dlLife').value = r.life; $('dlSource').value = r.source;
     $('dlResetBtn').classList.toggle('hidden', !r.dbEdited);
@@ -1934,11 +2021,25 @@
     var f = { part: $('dlPart').value.trim(), specs: $('dlSpecs').value.trim(), life: $('dlLife').value.trim(), source: $('dlSource').value.trim() };
     if (!f.part) { $('dlErr').textContent = 'Enter the part / tool name.'; return; }
     $('dlErr').textContent = ''; $('dlSave').disabled = true;
+    if (r.dieAdded) {
+      google.script.run.withSuccessHandler(function (rec) {
+        ['part', 'specs', 'life', 'source'].forEach(function (k) { r[k] = rec[k]; });
+        r.addBy = rec.by; r.addAt = rec.at;
+        dlDone('Saved: ' + r.item + ' / ' + r.part);
+      }).withFailureHandler(dlFail).saveAddedDieLine({ id: r.addId, f: f });
+      return;
+    }
     google.script.run.withSuccessHandler(function (res) {
       ['part', 'specs', 'life', 'source'].forEach(function (k) { r[k] = res.edit.f[k]; });
       r.dbEdited = true; r.dbBy = res.edit.by; r.dbAt = res.edit.at;
       dlDone('Saved: ' + r.item + ' / ' + r.part);
     }).withFailureHandler(dlFail).saveDieLine({ row: r.row, chk: dieChk(r), f: f });
+  }
+  function dlRemove() {                                    // added lines only; first click asks "Sure?"
+    var r = dieFind(DL.id); if (!r || !r.dieAdded) return;
+    if (!DL.arm) { DL.arm = true; $('dlRemoveBtn').textContent = 'Sure? Click again'; return; }
+    $('dlRemoveBtn').disabled = true;
+    removeDieAdded(r, function () { $('dlRemoveBtn').disabled = false; dlClose(); }, function (e) { $('dlRemoveBtn').disabled = false; dlFail(e); });
   }
   function dlReset() {
     var r = dieFind(DL.id); if (!r) return;
@@ -1948,15 +2049,119 @@
       r.dbEdited = false; dlDone('Reset to sheet values');
     }).withFailureHandler(dlFail).saveDieLine({ row: r.row, chk: dieChk(r), clear: true });
   }
+  // ---- Die BOM Master: lines added from the web (saved in the web app only) ----
+  // Forging Plan Qty and Setting No. come from the item's sheet lines on the same machine (else any machine)
+  function dieAddRow(a) {
+    var item = String(a.item || ''), mc = String(a.mc || '').trim().toUpperCase(), same = null, any = null;
+    for (var i = 0; i < D.length; i++) {
+      var x = D[i];
+      if (x.dieAdded || String(x.item).toUpperCase() !== item.toUpperCase()) continue;
+      if (!any) any = x;
+      if (String(x.mc || '').trim().toUpperCase() === mc) { same = x; break; }
+    }
+    var ref = same || any || {}, k = a.k || { part: a.part, specs: a.specs };
+    var r = { row: '', mc: a.mc, planMc: ref.planMc || '', item: ref.item || item, part: a.part, partCode: '', specs: a.specs, life: a.life,
+              schd: ref.schd0 !== undefined ? ref.schd0 : '', req: '', stock: '', adj: '', final: '', recvd: '', bal: '', type: a.type, source: a.source,
+              target: '', remarks: '', dieAvl: '', spareAvl: '', setting: same ? same.setting : '' };
+    r._id = 'g' + a.id; r.addId = a.id; r.dieAdded = true; r.addBy = a.by; r.addAt = a.at;
+    r._b = { part: k.part, specs: k.specs, life: a.life, source: a.source };
+    r.stock0 = ''; r.adj0 = ''; r._remarks0 = ''; r._target0 = '';
+    applyEdit(r);
+    r.schd0 = r.schd; r.req0 = ''; r.final0 = ''; r.bal0 = '';
+    if (a.nums) r.numOv = { stock: a.nums.stock, adj: a.nums.adj, purchased: a.nums.purchased, by: a.nums.by, at: a.nums.at };
+    applyDieNums(r);
+    return r;
+  }
+  function fillDieLists() {                                // suggestions for Source, machine and tool type boxes
+    var opt = function (m) { return Object.keys(m).sort(natCmp).map(function (v) { return '<option value="' + esc(v) + '"></option>'; }).join(''); };
+    var src = {}, mcs = {}, types = {};
+    D.forEach(function (r) {
+      var v = String(r.source || '').trim(); if (v && v !== '-') src[v] = 1;
+      v = String(r.mc || '').trim(); if (v && v !== '-') mcs[v] = 1;
+      v = String(r.type || '').trim(); if (v && v !== '-') types[v] = 1;
+    });
+    $('srcList').innerHTML = opt(src); $('mcList').innerHTML = opt(mcs); $('typeList').innerHTML = opt(types);
+  }
+  function saveDieNumsFor(r, v, ok, fail) {                // Die Requirement numbers: sheet line or added line
+    if (r.dieAdded) google.script.run.withSuccessHandler(ok).withFailureHandler(fail).saveAddedDieNums({ id: r.addId, stock: v.stock, adj: v.adj, purchased: v.purchased });
+    else google.script.run.withSuccessHandler(ok).withFailureHandler(fail).saveDieNums({ row: r.row, chk: dieChk(r), stock: v.stock, adj: v.adj, purchased: v.purchased });
+  }
+  function removeDieAdded(r, done, fail) {
+    google.script.run.withSuccessHandler(function () {
+      D = D.filter(function (x) { return x !== r; });
+      recalcAll(); renderTab(CURRENT_TAB); updateSavedBadge(); showToast('Removed: ' + r.item + ' / ' + r.part);
+      if (done) done();
+    }).withFailureHandler(fail || function (e) { showToast((e && e.message) || 'Could not remove'); }).removeAddedDieLine(r.addId);
+  }
+  // ---- Add die lines form (Item Code, Mc No., Item Name + rows of Tool Type, Tool Name, Specs, Life, Source) ----
+  var DA_START_ROWS = 7;
+  function daRowHtml(v) {
+    v = v || {};
+    return '<tr>' +
+      '<td><input type="text" class="da-type" list="typeList" maxlength="60" value="' + esc(v.type || '') + '"></td>' +
+      '<td><input type="text" class="da-part" maxlength="120" value="' + esc(v.part || '') + '"></td>' +
+      '<td><input type="text" class="da-specs" maxlength="120" value="' + esc(v.specs || '') + '"></td>' +
+      '<td><input type="number" class="da-life dalife" min="0" step="any" value="' + esc(v.life || '') + '"></td>' +
+      '<td><input type="text" class="da-source" list="srcList" maxlength="120" value="' + esc(v.source || '') + '"></td>' +
+      '<td><button type="button" class="tiny" data-act="daDelRow" title="Remove this row" aria-label="Remove row">\u2715</button></td></tr>';
+  }
+  function daAddRows(n) { var h = ''; for (var i = 0; i < n; i++) h += daRowHtml(); $('daRows').insertAdjacentHTML('beforeend', h); }
+  function daReadRows() {
+    var out = [];
+    $('daRows').querySelectorAll('tr').forEach(function (tr) {
+      var g = function (c) { return String(tr.querySelector('.' + c).value || '').trim(); };
+      out.push({ type: g('da-type'), part: g('da-part'), specs: g('da-specs'), life: g('da-life'), source: g('da-source') });
+    });
+    return out;
+  }
+  function daItemChanged() {                                 // fill Item Name and suggest the item's machines
+    var code = findItem($('daItem').value);
+    $('daName').innerHTML = code ? esc(NAME_BY_CODE[code] || '(no name in sheet)') : '<span class="small">' + ($('daItem').value.trim() ? 'Item code not found' : 'Type the item code') + '</span>';
+    var mcs = {};
+    if (code) D.forEach(function (r) { if (r.item === code && r.mc && r.mc !== '-') mcs[r.mc] = 1; });
+    var list = Object.keys(mcs).sort(natCmp);
+    $('daHint').textContent = list.length ? 'Machines for this item: ' + list.join(', ') : '';
+    if (list.length === 1 && !$('daMc').value.trim()) $('daMc').value = list[0];
+  }
+  function daOpen() {
+    $('daItem').value = MS.dbItem.sel.length === 1 ? MS.dbItem.sel[0] : (findItem($('dbSearch').value) || '');
+    $('daMc').value = (MS.dbMc.sel.length === 1 && MS.dbMc.sel[0].indexOf('prefix:') !== 0) ? MS.dbMc.sel[0] : '';
+    $('daRows').innerHTML = ''; daAddRows(DA_START_ROWS);
+    $('daErr').textContent = ''; $('daSave').disabled = false;
+    daItemChanged();
+    $('daModal').classList.remove('hidden');
+    $('daItem').focus();
+  }
+  function daClose() { $('daModal').classList.add('hidden'); }
+  function daSave() {
+    var code = findItem($('daItem').value), mc = $('daMc').value.trim();
+    var lines = daReadRows().filter(function (l) { return l.type || l.part || l.specs || l.life || l.source; });
+    var err = !code ? 'Enter a valid item code.' : (!mc ? 'Enter the machine no.' : (!lines.length ? 'Fill at least one line.' : ''));
+    if (!err) lines.forEach(function (l, i) {
+      if (!err && !l.part) err = 'Line ' + (i + 1) + ': enter the tool name.';
+      if (!err && l.life !== '' && (!isFinite(Number(l.life)) || Number(l.life) < 0)) err = 'Line ' + (i + 1) + ': life must be a number, 0 or more.';
+    });
+    if (err) { $('daErr').textContent = err; return; }
+    $('daErr').textContent = ''; $('daSave').disabled = true;
+    google.script.run.withSuccessHandler(function (recs) {
+      (recs || []).forEach(function (a) { D.push(dieAddRow(a)); });
+      fillDieLists(); recalcAll(); daClose();
+      DB_SHEET = 'master'; DB_LIMIT = PAGE; $('dbSearch').value = ''; $('dbSchedule').value = '';
+      MS.dbItem.sel = [code]; MS.dbMc.sel = []; MS.dbType.sel = []; MS.dbSource.sel = [];
+      renderTab(CURRENT_TAB); updateSavedBadge();
+      showToast((recs || []).length + ' die line(s) added to ' + code);
+    }).withFailureHandler(function (e) { $('daSave').disabled = false; $('daErr').textContent = (e && e.message) ? e.message : String(e); })
+      .addDieLines({ item: code, mc: mc, lines: lines });
+  }
   function dieTableHtml(rows, forPrint) {
     var heads = [{ t: 'M/C' }, { t: 'Item code' }, { t: 'Item name' }, { t: 'Part / Tool name' }, { t: 'Specs' }, { t: 'Type' }, { t: 'Life', num: 1 }, { t: 'Forging Plan Qty', num: 1 }, { t: 'Reqd', num: 1 }, { t: 'Source' }, { t: 'Remarks' }];
     if (!forPrint) heads.unshift({ t: 'Edit' });
     return tableHtml(heads, rows.map(function (r) {
-      var row = [esc(r.mc), forPrint ? esc(r.item) : itemLink(r.item, 'die'), esc(NAME_BY_CODE[r.item] || ''), esc(r.part), esc(r.specs), esc(r.type), esc(fmt(r.life)), esc(fmt(r.schd)) + (r.extra ? ' <span class="chip warn">+' + esc(fmt(r.extra)) + ' web</span>' : ''), esc(fmt(r.req)),
+      var row = [esc(r.mc), forPrint ? esc(r.item) : itemLink(r.item, 'die'), esc(NAME_BY_CODE[r.item] || ''), esc(r.part) + (r.dieAdded && !forPrint ? ' <span class="chip warn" title="Added in the web by ' + esc(r.addBy || '') + ', ' + esc(r.addAt || '') + '">new</span>' : ''), esc(r.specs), esc(r.type), esc(fmt(r.life)), esc(fmt(r.schd)) + (r.extra ? ' <span class="chip warn">+' + esc(fmt(r.extra)) + ' web</span>' : ''), esc(fmt(r.req)),
                  esc(r.source), esc(r.remarks)];
       if (!forPrint) row.unshift('<button class="tiny" data-act="dlEdit" data-id="' + esc(r._id) + '" title="Edit part / tool name, specs, life, source">Edit</button> <button class="tiny" data-tr="viewStock" data-item="' + esc(r.item) + '" data-part="' + esc(r.part) + '" title="View Tool Room stock">Stock</button> <button class="tiny" data-tr="recordFor" data-item="' + esc(r.item) + '" data-part="' + esc(r.part) + '" title="Record a movement">Move</button>');
       return row;
-    }), rows.map(function (r) { return r.dbEdited ? 'edited' : ''; }));
+    }), rows.map(function (r) { return (r.dbEdited || r.dieAdded) ? 'edited' : ''; }));
   }
   function renderDieBom() {
     msSetItems('dbItem', countKeys(dieRows('item'), function (r) { return r.item; }));
@@ -1988,12 +2193,13 @@
     if (req) renderDieReq(); else renderDieBom();
   }
   function dqRows(skip) {
-    var st = $('dqStatus').value;
+    var st = $('dqStatus').value, due = $('dqDue').value;
     return D.filter(function (r) {
       if (!(num(r.final) > 0 || num(r.req) > 0 || num(r.bal) > 0)) return false;
       if (st === 'required' && !(num(r.req) > 0)) return false;
       if (st === 'bal' && !(num(r.bal) > 0)) return false;
       if (st === 'pend' && !(drPending(r) > 0)) return false;
+      if (due && dueBucket(r) !== due) return false;
       if (skip !== 'item' && !msMatch('dqItem', r.item)) return false;
       if (skip !== 'part' && !msMatch('dqPart', secKey(r.part))) return false;
       if (skip !== 'type' && !msMatch('dqType', secKey(r.type))) return false;
@@ -2040,7 +2246,7 @@
   function recalcOneDie(r) {                                   // same rule as recalcAll, for one line
     var e = extraMap()[String(r.item).toUpperCase()] || 0;
     r.extra = e;
-    if (e > 0 || r.dbEdited || r.ledger || dieNumDirty(r)) {
+    if (e > 0 || r.dbEdited || r.dieAdded || r.ledger || dieNumDirty(r)) {
       var c = dieCalc(r, num(r.schd0) + e);
       r.schd = n6(c.schd); r.req = n6(c.req); r.final = String(c.final); r.bal = String(c.bal);
     } else { r.schd = r.schd0; r.req = r.req0; r.final = r.final0; r.bal = r.bal0; }
@@ -2077,10 +2283,10 @@
       }).withFailureHandler(failed).saveEdit({ mc: r.mc, item: r.item, part: r._b.part, specs: r._b.specs, remarks: r.remarks, target: /^\d{4}-\d{2}-\d{2}$/.test(r.target || '') ? r.target : '', note: old.note || '' });
     } else {
       var o = r.numOv || {};
-      google.script.run.withSuccessHandler(function (res) {
+      saveDieNumsFor(r, { stock: o.stock || '', adj: o.adj || '', purchased: o.purchased || '' }, function (res) {
         if (res.rec && r.numOv) { r.numOv.by = res.rec.by; r.numOv.at = res.rec.at; }
         showToast('Saved: ' + r.item + ' / ' + r.part); updateSavedBadge();
-      }).withFailureHandler(failed).saveDieNums({ row: r.row, chk: dieChk(r), stock: o.stock || '', adj: o.adj || '', purchased: o.purchased || '' });
+      }, failed);
     }
   }
   function drInput(el) {                                       // every key press: recalculate at once, save a moment after typing stops
@@ -2100,10 +2306,37 @@
     $('dbSchedule').value = '';
     ['dbItem', 'dbMc', 'dbType', 'dbSource'].forEach(function (id) { MS[id].sel = []; $('mss-' + id).value = ''; });
   }
-  function clearDieReq() {
-    DQ_LIMIT = PAGE; $('dqStatus').value = 'required';
+  function dqResetFilters() {
+    DQ_LIMIT = PAGE; $('dqStatus').value = 'required'; $('dqDue').value = '';
     ['dqItem', 'dqPart', 'dqType', 'dqMc', 'dqSetting', 'dqSource'].forEach(function (id) { MS[id].sel = []; $('mss-' + id).value = ''; });
-    renderDieReq();
+  }
+  function clearDieReq() { dqResetFilters(); renderDieReq(); }
+  // open Die Requirement with a ready filter: o = { status, due, source, items:[], mc }
+  function openDq(o) {
+    o = o || {};
+    dqResetFilters();
+    if (o.status) $('dqStatus').value = o.status;
+    if (o.due) $('dqDue').value = o.due;
+    if (o.source) MS.dqSource.sel = [o.source];
+    if (o.items && o.items.length) MS.dqItem.sel = o.items.slice();
+    if (o.mc) MS.dqMc.sel = [o.mc];
+    goTo('diereq');
+  }
+  // target date buckets, only for lines that still have a balance (week = Monday to Sunday)
+  var DUE_ORDER = ['overdue', 'thisweek', 'nextweek', 'notarget'];
+  var DUE_LABELS = { overdue: 'Overdue', thisweek: 'Due this week', nextweek: 'Due next week', notarget: 'Pending for target date', later: 'Due later' };
+  function weekStart(d) { var x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x; }
+  function dueBucket(r) {
+    if (!(num(r.bal) > 0)) return '';
+    var d = parseDate(r.target);
+    if (!d) return 'notarget';
+    var t = today0();
+    if (d < t) return 'overdue';
+    var ws = weekStart(t), next = new Date(ws), after = new Date(ws);
+    next.setDate(ws.getDate() + 7); after.setDate(ws.getDate() + 14);
+    if (d < next) return 'thisweek';
+    if (d < after) return 'nextweek';
+    return 'later';
   }
   function exportDieReq() {
     downloadCsv('die_requirement.csv', ['Item code', 'Item name', 'Part / Tool name', 'Specs', 'Life', 'M/c No.', 'Setting No.', 'Source', 'Forging Plan Qty', 'Rqd', 'Stock qty', 'Manual adj', 'Balance', 'Purchased qty', 'Pending qty', 'Target date', 'Remarks'],
@@ -2366,10 +2599,10 @@
     });
     RQ_ROWS = rows;
     var out = '';
-    out += rows.length ? tableHtml([{ t: 'Tool name' }, { t: 'Make' }, { t: 'Life' }, { t: 'Section' }, { t: 'Total Required Qty', num: 1 }, { t: 'Available stock', num: 1 }, { t: 'Manual adjustment', num: 1 }, { t: 'Balance requirement', num: 1 }, { t: 'Purchased qty', num: 1 }, { t: 'Pending qty', num: 1 }],
+    out += rows.length ? tableHtml([{ t: 'Tool name' }, { t: 'Make' }, { t: 'Section' }, { t: 'Total Required Qty', num: 1 }, { t: 'Available stock', num: 1 }, { t: 'Manual adjustment', num: 1 }, { t: 'Balance requirement', num: 1 }, { t: 'Purchased qty', num: 1 }, { t: 'Pending qty', num: 1 }],
       rows.map(function (g, n) {
         var e = rqEff(g);
-        return ['<a href="#" data-act="trOpen" data-tool="' + esc(g.tool) + '" data-make="' + esc(g.make) + '">' + esc(g.tool) + '</a>', esc(g.make), esc(g.lifeText || '-'), rqSecText(g),
+        return ['<a href="#" data-act="trOpen" data-tool="' + esc(g.tool) + '" data-make="' + esc(g.make) + '">' + esc(g.tool) + '</a>', esc(g.make), rqSecText(g),
                 esc(fmt(n6(g.total))), rqInput(g, 'stock', e), rqInput(g, 'adj', e),
                 '<b id="rqb-' + n + '" class="rqbal">' + esc(fmt(e.bal)) + '</b>', rqInput(g, 'purchased', e),
                 '<b id="rqp-' + n + '" class="rqbal">' + esc(fmt(e.pend)) + '</b>'];
@@ -2427,8 +2660,8 @@
     renderToolReq();
   }
   function exportReqd() {
-    downloadCsv('tool_requirement.csv', ['Tool name', 'Make', 'Life', 'Section', 'Total Required Qty', 'Available stock', 'Manual adjustment', 'Balance requirement', 'Purchased qty', 'Pending qty'],
-      rqRows().map(function (g) { var e = rqEff(g); return [g.tool, g.make, g.lifeText || '-', g.secList.join(' / '), n6(g.total), e.stock, e.adj, e.bal, e.purchased, e.pend]; }));
+    downloadCsv('tool_requirement.csv', ['Tool name', 'Make', 'Section', 'Total Required Qty', 'Available stock', 'Manual adjustment', 'Balance requirement', 'Purchased qty', 'Pending qty'],
+      rqRows().map(function (g) { var e = rqEff(g); return [g.tool, g.make, g.secList.join(' / '), n6(g.total), e.stock, e.adj, e.bal, e.purchased, e.pend]; }));
   }
   function trOpen(tool, make) {                         // Tool Requirement -> Tool BOM Master filtered to that tool + make
     TB_SHEET = 'master'; TB_LIMIT = PAGE;
@@ -2635,7 +2868,7 @@
     D.forEach(function (r) {
       var e = ex[String(r.item).toUpperCase()] || 0;
       r.extra = e;
-      if (e > 0 || r.dbEdited || r.ledger || dieNumDirty(r)) {
+      if (e > 0 || r.dbEdited || r.dieAdded || r.ledger || dieNumDirty(r)) {
         var c = dieCalc(r, num(r.schd0) + e);
         r.schd = n6(c.schd); r.req = n6(c.req); r.final = String(c.final); r.bal = String(c.bal);
       } else { r.schd = r.schd0; r.req = r.req0; r.final = r.final0; r.bal = r.bal0; }
@@ -2823,10 +3056,11 @@
     var tools = svToolChanges().filter(function (c) { return matchFields(q, [c.type, c.r.item, c.r.name, c.r.tool, c.r._b.tool, c.r.make, c.r.opr, c.by]); });
     var dbm = D.filter(function (r) { return r.dbEdited; }).filter(function (r) { return matchFields(q, [r.item, r.part, r._b.part, r.specs, r.mc, r.source, r.dbBy]); });
     var drq = D.filter(dieReqSaved).filter(function (r) { return matchFields(q, [r.item, r.part, r.specs, r.mc, r.remarks, (r.numOv || {}).by, (EDITS[editKey(r)] || {}).by]); });
+    var dadd = D.filter(function (r) { return r.dieAdded; }).filter(function (r) { return matchFields(q, [r.item, r.part, r.specs, r.mc, r.type, r.source, r.addBy]); });
     var reqs = REQS.filter(function (x) { return matchFields(q, [x.item, NAME_BY_CODE[x.item], x.note, x.by, x.status]); });
     var openReqs = REQS.filter(function (x) { return x.status !== 'done'; }).length;
 
-    var out = kpiHtml([[svStockRows().length, 'Tool stock entries'], [svToolChanges().length, 'Tool BOM changes'], [D.filter(function (r) { return r.dbEdited; }).length, 'Die BOM changes'], [D.filter(dieReqSaved).length, 'Die requirement entries'], [openReqs, 'Open requirements']]);
+    var out = kpiHtml([[svStockRows().length, 'Tool stock entries'], [svToolChanges().length, 'Tool BOM changes'], [D.filter(function (r) { return r.dbEdited; }).length, 'Die BOM changes'], [D.filter(function (r) { return r.dieAdded; }).length, 'Die lines added'], [D.filter(dieReqSaved).length, 'Die requirement entries'], [openReqs, 'Open requirements']]);
 
     out += '<div class="card"><h2>Tool Requirement: stock, adjustment, purchased (' + stocks.length + ')</h2>' + (stocks.length ? tableHtml(
       [{ t: 'Tool name' }, { t: 'Make' }, { t: 'Available stock', num: 1 }, { t: 'Manual adjustment', num: 1 }, { t: 'Purchased qty', num: 1 }, { t: 'Balance', num: 1 }, { t: 'Pending', num: 1 }, { t: 'Saved by' }, { t: 'When' }, { t: '' }],
@@ -2857,6 +3091,13 @@
       dbm.map(function (r) {
         return [itemLink(r.item, 'die'), esc(r.mc), esc(dbmWhat(r)), esc(r.dbBy || ''), esc(r.dbAt || ''), svBtn('Reset to sheet', 'svDbm', 'data-id="' + esc(r._id) + '"', 'm:' + r._id)];
       })) : '<div class="empty">No Die BOM changes. Use Edit in Die BOM Master.</div>') + '</div>';
+
+    out += '<div class="card"><h2>Die BOM: new lines added in the web (' + dadd.length + ')</h2>' + (dadd.length ? tableHtml(
+      [{ t: 'Item code' }, { t: 'M/C' }, { t: 'Tool type' }, { t: 'Tool name' }, { t: 'Specs' }, { t: 'Life', num: 1 }, { t: 'Source' }, { t: 'Saved by' }, { t: 'When' }, { t: '' }],
+      dadd.map(function (r) {
+        return [itemLink(r.item, 'die'), esc(r.mc), esc(r.type), esc(r.part), esc(r.specs), esc(fmt(r.life)), esc(r.source), esc(r.addBy || ''), esc(r.addAt || ''),
+                svBtn('Remove', 'svDieAdd', 'data-id="' + esc(r._id) + '"', 'g:' + r._id)];
+      })) : '<div class="empty">No die lines added. Use <b>+ Add die lines</b> in Die BOM Master.</div>') + '</div>';
 
     out += '<div class="card"><h2>Die Requirement: stock, adjustment, purchased, target date, remarks (' + drq.length + ')</h2>' + (drq.length ? tableHtml(
       [{ t: 'Item code' }, { t: 'M/C' }, { t: 'Part' }, { t: 'Specs' }, { t: 'Stock', num: 1 }, { t: 'Manual adj', num: 1 }, { t: 'Purchased', num: 1 }, { t: 'Balance', num: 1 }, { t: 'Pending', num: 1 }, { t: 'Target' }, { t: 'Remarks' }, { t: 'Saved by' }, { t: 'When' }, { t: '' }],
@@ -2901,11 +3142,11 @@
     var r = dieFind(id); if (!r) return;
     var fail = function (e) { showToast((e && e.message) || 'Could not clear'); };
     var finish = function () { r.numOv = null; applyDieNums(r); recalcAll(); renderTab(CURRENT_TAB); showToast('Cleared'); };
-    google.script.run.withSuccessHandler(function () {
+    saveDieNumsFor(r, { stock: '', adj: '', purchased: '' }, function () {
       if (!r.edited) { finish(); return; }
       google.script.run.withSuccessHandler(function (res) { delete EDITS[res.key]; applyEdit(r); finish(); }).withFailureHandler(fail)
         .saveEdit({ mc: r.mc, item: r.item, part: r._b.part, specs: r._b.specs, remarks: '', target: '', note: '' });
-    }).withFailureHandler(fail).saveDieNums({ row: r.row, chk: dieChk(r), stock: '', adj: '', purchased: '' });
+    }, fail);
   }
 
   function staleDieClear(btn) {                          // deletes the saved Die BOM changes that no longer match their sheet row (asks \"Sure?\" first)
@@ -2952,7 +3193,7 @@
     window.scrollTo(0, 0);
   }
   function savedTotal() {
-    return svStockRows().length + svToolChanges().length + D.filter(function (r) { return r.dbEdited; }).length + D.filter(dieReqSaved).length + REQS.filter(function (q) { return q.status !== 'done'; }).length;
+    return svStockRows().length + svToolChanges().length + D.filter(function (r) { return r.dbEdited; }).length + D.filter(function (r) { return r.dieAdded; }).length + D.filter(dieReqSaved).length + REQS.filter(function (q) { return q.status !== 'done'; }).length;
   }
   function quickLinksHtml() {
     var withReq = D.filter(function (r) { return num(r.final) > 0 || num(r.req) > 0 || num(r.bal) > 0; }).length;
@@ -3347,8 +3588,8 @@
       var e = rqEff(r);
       return (i + 1) + '. ' + r.tool + (r.make ? ' (' + r.make + ')' : '') + ' | Qty ' + fmt(e.pend);
     });
-    return 'Dear ' + who + ',\n\nPlease ' + verb + ' the following ' + (kind === 'die' ? 'die parts' : 'tools') + ' for Tool & Die:\n\n' + lines.join('\n') +
-      '\n\nTotal: ' + g.lines.length + ' line(s), ' + fmt(n6(g.qty)) + ' pcs.\nPlease confirm the delivery dates.\n\nThanks,\nTool & Die';
+    return 'Dear ' + who + ',\n\nPlease ' + verb + ' the following ' + (kind === 'die' ? 'die parts' : 'tools') + ' for Adinath Forging:\n\n' + lines.join('\n') +
+      '\n\nTotal: ' + g.lines.length + ' line(s), ' + fmt(n6(g.qty)) + ' pcs.\nPlease confirm the delivery dates.\n\nThanks,\nAdinath Forging';
   }
   function plPrintHtml(kind, key) {
     var g = plGroup(kind, key); if (!g) return '';
@@ -3480,7 +3721,7 @@
         tableHtml([{ t: 'Seq' }, { t: 'Machine' }, { t: 'Item code' }, { t: 'Die Avl' }, { t: 'Spare Avl' }, { t: 'Availability status' }],
           ls.map(function (r) {
             var value = dashValue(r), statusText = value === null ? 'BOM NA / not counted' : pctText(value) + ' availability';
-            return [esc(r.seq), esc(r.mc), itemLink(r.item, 'die'), esc(r.dieAvl), esc(r.spareAvl), '<span class="chip ' + (value === null ? 'warn' : (value >= 0.8 ? 'ok' : (value >= 0.4 ? 'warn' : 'bad'))) + '">' + statusText + '</span>'];
+            return [esc(r.seq), esc(r.mc), '<a href="#" data-act="dashItem" data-item="' + esc(r.item) + '" data-mc="' + esc(r.mc) + '" title="Open this item\'s die lines in Die Requirement">' + esc(r.item) + '</a>', esc(r.dieAvl), esc(r.spareAvl), '<span class="chip ' + (value === null ? 'warn' : (value >= 0.8 ? 'ok' : (value >= 0.4 ? 'warn' : 'bad'))) + '">' + statusText + '</span>'];
           })) + '</div>';
     }
     $('dashOut').innerHTML = out;
@@ -3488,9 +3729,17 @@
   function dashOpen() {
     if (!DASH_SEL) return;
     var c = dashData().cells[DASH_SEL.mc + '|' + DASH_SEL.seq]; if (!c) return;
-    goTo('diereq'); clearDieReq();
-    MS.dqItem.sel = Object.keys(c.items);
-    renderDieReq();
+    openDq({ items: Object.keys(c.items).map(dieItemCode) });
+  }
+  function dieItemCode(code) {                              // DB3 item code -> the same code as written in Die BOM
+    var u = String(code || '').trim().toUpperCase();
+    for (var i = 0; i < D.length; i++) { if (String(D[i].item).toUpperCase() === u) return D[i].item; }
+    return String(code || '').trim();
+  }
+  function dashItemOpen(item, mc) {                         // Dashboard item -> its die lines in Die Requirement (same machine when it matches)
+    var code = dieItemCode(item), m = String(mc || '').trim().toUpperCase(), mcHit = '';
+    D.forEach(function (r) { if (!mcHit && r.item === code && String(r.mc || '').trim().toUpperCase() === m) mcHit = r.mc; });
+    openDq({ items: [code], mc: mcHit });
   }
   function dashCsv() {
     if (!DASH_SEL) return;
