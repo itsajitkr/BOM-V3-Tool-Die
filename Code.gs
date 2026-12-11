@@ -1,5 +1,5 @@
 // ============ SETTINGS (change only these) ============
-const SHEET_ID = 'YOUR_SPREADSHEET_ID';
+const SHEET_ID = '1GoS4gW5wy5ZTx_0MMqwNnwvMdRAkBtK3y8yXEVYj1Us';
 const HEADER_ROW = 2;          // header row number in all tabs
 const CACHE_SECONDS = 300;     // sheet data cache (5 min)
 
@@ -616,13 +616,15 @@ function dieChk_(c) {
 
 function getDieOverlays_() {
   const props = appProperties_().getProperties();
-  const out = { dbEdits: {}, dbNums: {} };
+  const out = { dbEdits: {}, dbNums: {}, dbAdds: [] };
   Object.keys(props).forEach(function (k) {
     let v;
     try { v = JSON.parse(props[k]); } catch (e) { return; }
     if (k.indexOf(DB_EDIT) === 0) out.dbEdits[v.row] = v;
     else if (k.indexOf(DB_NUM) === 0) out.dbNums[v.row] = v;
+    else if (k.indexOf(DB_ADD) === 0) { v.id = k.substring(DB_ADD.length); out.dbAdds.push(v); }
   });
+  out.dbAdds.sort((a, b) => (a.id < b.id ? -1 : 1));
   return out;
 }
 
@@ -663,6 +665,91 @@ function saveDieNums(p) {
   props.setProperty(prop, JSON.stringify(rec));
   logEvent_('Die requirement: ' + chk.item + ' ' + chk.mc + ' "' + chk.part + '" ' + chk.specs + ' -> stock ' + (stock === '' ? '(sheet)' : stock) + ', manual adjustment ' + (adj === '' ? '(sheet)' : adj) + ', purchased qty ' + (purchased === '' ? '-' : purchased));
   return { row: row, rec: rec };
+}
+
+// ============ Die BOM: new lines added from the web (overlay, never touches the sheet) ============
+const DB_ADD = 'g_';
+const MAX_DIE_ADDS = 1000;
+const MAX_DIE_ADDS_PER_SAVE = 50;
+
+/** Clean one die line typed in the Add form / Edit box. */
+function cleanDieAdd_(f) {
+  f = f || {};
+  const s = (v, n) => String(v === undefined || v === null ? '' : v).trim().substring(0, n);
+  return { type: s(f.type, 60), part: s(f.part, 120), specs: s(f.specs, 120), life: numOrBlank_(f.life, 'Life', 0), source: s(f.source, 120) };
+}
+
+/** Die BOM Master: add new die lines to an item. p = { item, mc, lines:[{type, part, specs, life, source}] } */
+function addDieLines(p) {
+  p = p || {};
+  const code = knownItems_()[String(p.item || '').trim().toUpperCase()];
+  if (!code) throw new Error('Item code not found in the sheet: ' + String(p.item || ''));
+  const mc = String(p.mc === undefined || p.mc === null ? '' : p.mc).trim().substring(0, 30);
+  if (!mc) throw new Error('Enter the machine no.');
+  const lines = (Array.isArray(p.lines) ? p.lines : []).map(cleanDieAdd_).filter(function (f) { return f.part || f.specs || f.type || f.source || f.life !== ''; });
+  if (!lines.length) throw new Error('Fill at least one line.');
+  if (lines.length > MAX_DIE_ADDS_PER_SAVE) throw new Error('Too many lines in one save (max ' + MAX_DIE_ADDS_PER_SAVE + ').');
+  lines.forEach(function (f, i) { if (!f.part) throw new Error('Line ' + (i + 1) + ': enter the tool name.'); });
+  const props = appProperties_();
+  const existing = Object.keys(props.getProperties()).filter(k => k.indexOf(DB_ADD) === 0).length;
+  if (existing + lines.length > MAX_DIE_ADDS) throw new Error('Too many added die lines (max ' + MAX_DIE_ADDS + ').');
+  const by = getUser_().email || 'unknown', at = nowText_(), out = [];
+  lines.forEach(function (f, i) {
+    // k = the first part / specs: target date and remarks stay linked to the line even after it is renamed
+    const rec = { item: code, mc: mc, type: f.type, part: f.part, specs: f.specs, life: f.life, source: f.source,
+                  k: { part: f.part, specs: f.specs }, nums: null, by: by, at: at };
+    const id = Date.now() + '_' + i + '_' + Math.floor(Math.random() * 1000);
+    props.setProperty(DB_ADD + id, JSON.stringify(rec));
+    rec.id = id;
+    out.push(rec);
+  });
+  logEvent_('Die BOM add: ' + code + ' / M/C ' + mc + ' -> ' + out.map(function (r) { return '"' + r.part + '"' + (r.specs ? ' ' + r.specs : '') + (r.life !== '' ? ', life ' + r.life : ''); }).join('; '));
+  return out;
+}
+
+function getAddedDie_(props, id) {
+  const raw = props.getProperty(DB_ADD + id);
+  if (!raw) throw new Error('This added die line no longer exists. Refresh the page.');
+  return JSON.parse(raw);
+}
+
+/** Edit a die line that was added in the web. p = { id, f:{type, part, specs, life, source} } */
+function saveAddedDieLine(p) {
+  p = p || {};
+  const props = appProperties_();
+  const rec = getAddedDie_(props, p.id);
+  const f = cleanDieAdd_(p.f);
+  if (!f.part) throw new Error('Enter the part / tool name.');
+  if (!f.type) f.type = rec.type;                       // the Edit box has no type field
+  Object.keys(f).forEach(k => { rec[k] = f[k]; });
+  rec.by = getUser_().email || 'unknown'; rec.at = nowText_();
+  props.setProperty(DB_ADD + p.id, JSON.stringify(rec));
+  logEvent_('Die BOM edit (added line): ' + rec.item + ' / M/C ' + rec.mc + ' -> part "' + rec.part + '", specs "' + rec.specs + '", life ' + rec.life + ', source "' + rec.source + '"');
+  rec.id = p.id;
+  return rec;
+}
+
+/** Die Requirement numbers (stock, manual adj, purchased) of an added die line. All blank = cleared. */
+function saveAddedDieNums(p) {
+  p = p || {};
+  const props = appProperties_();
+  const rec = getAddedDie_(props, p.id);
+  const stock = numOrBlank_(p.stock, 'Stock qty', 0);
+  const adj = numOrBlank_(p.adj, 'Manual adjustment', null);
+  const purchased = numOrBlank_(p.purchased, 'Purchased qty', 0);
+  const by = getUser_().email || 'unknown', at = nowText_();
+  rec.nums = (stock === '' && adj === '' && purchased === '') ? null : { stock: stock, adj: adj, purchased: purchased, by: by, at: at };
+  props.setProperty(DB_ADD + p.id, JSON.stringify(rec));
+  logEvent_('Die requirement (added line): ' + rec.item + ' ' + rec.mc + ' "' + rec.part + '" -> stock ' + (stock === '' ? '-' : stock) + ', manual adjustment ' + (adj === '' ? '-' : adj) + ', purchased qty ' + (purchased === '' ? '-' : purchased));
+  return { id: p.id, rec: rec.nums };
+}
+
+function removeAddedDieLine(id) {
+  const props = appProperties_();
+  const raw = props.getProperty(DB_ADD + id);
+  if (raw) { const r = JSON.parse(raw); logEvent_('Die BOM remove (added line): ' + r.item + ' / M/C ' + r.mc + ' "' + r.part + '"'); }
+  props.deleteProperty(DB_ADD + id);
+  return { id: id };
 }
 
 // ===================== Daily alert e-mail (optional) =====================
