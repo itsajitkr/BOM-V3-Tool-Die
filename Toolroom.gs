@@ -163,7 +163,7 @@ function trSetup_(existingId) {
   const props = PropertiesService.getScriptProperties();
   let ss, id = props.getProperty('TR_SS_ID') || existingId;
   if (id) ss = SpreadsheetApp.openById(id);
-  else ss = SpreadsheetApp.create('Tool Room Ledger');
+  else ss = SpreadsheetApp.create('Tool Room Ledger - Adinath Forging');
   props.setProperty('TR_SS_ID', ss.getId());
   TR_CTX_.ss = ss;
   trEnsureSheets_(ss);
